@@ -1,0 +1,25 @@
+name: drop
+version: ${VERSION}
+arch: amd64
+maintainer: ethanilott
+description: Move files and clipboard text between computers
+homepage: https://github.com/ethanilott/drop
+license: MIT
+
+contents:
+  - src: bin/drop
+    dst: /usr/bin/drop
+  - src: build/linux/drop.desktop
+    dst: /usr/share/applications/drop.desktop
+  - src: build/appicon.png
+    dst: /usr/share/icons/hicolor/1024x1024/apps/drop.png
+
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1
+      - libwebkitgtk-6.0-4
+  rpm:
+    depends:
+      - gtk4
+      - webkitgtk6.0

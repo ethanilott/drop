@@ -20,8 +20,12 @@ var trayIcon []byte
 //go:embed build/tray-mac.png
 var trayIconMac []byte
 
-// Passed when the app starts at login, so it opens in the tray only.
-const backgroundArg = "--background"
+const (
+	// Passed when the app starts at login, so it opens in the tray only.
+	backgroundArg = "--background"
+	// Passed by the installer to close a running copy before replacing it.
+	quitArg = "--quit"
+)
 
 func main() {
 	drop := &App{}
@@ -30,12 +34,22 @@ func main() {
 		Services: []application.Service{application.NewService(drop)},
 		Assets:   application.AssetOptions{Handler: application.BundledAssetFileServer(frontend)},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID:               "com.github.ethanilott.drop",
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) { drop.openWindow() },
+			UniqueID: "com.github.ethanilott.drop",
+			OnSecondInstanceLaunch: func(second application.SecondInstanceData) {
+				if slices.Contains(second.Args, quitArg) {
+					drop.app.Quit()
+					return
+				}
+				drop.openWindow()
+			},
 		},
 		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true},
 	})
+	// A second copy exits inside New, so reaching this means nothing was running.
+	if slices.Contains(os.Args, quitArg) {
+		return
+	}
 	drop.app = app
 
 	menu := app.NewMenu()

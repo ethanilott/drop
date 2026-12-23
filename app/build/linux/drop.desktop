@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Drop
+Comment=Move files and clipboard text between computers
+Exec=/usr/bin/drop
+Icon=drop
+Categories=Utility;
+StartupWMClass=drop
