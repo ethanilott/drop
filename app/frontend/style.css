@@ -6,7 +6,7 @@
   --line: light-dark(#e4e4e8, #333338);
   --button: light-dark(#f2f2f5, #2c2c30);
   --button-hover: light-dark(#e8e8ed, #38383d);
-  --accent: #2563eb;
+  --accent: light-dark(#1c1c1e, #f2f2f4);
   --error: light-dark(#b42318, #ff8a80);
 }
 
@@ -51,8 +51,8 @@ button, input, select {
 button { background: var(--button); }
 button:hover { background: var(--button-hover); }
 button:disabled { opacity: .55; }
-button.primary { background: var(--accent); color: #fff; }
-button.primary:hover { background: #1d4ed8; }
+button.primary { background: var(--accent); color: var(--bg); }
+button.primary:hover { background: light-dark(#3a3a3e, #d6d6da); }
 button.icon { padding: 7px; line-height: 0; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -97,7 +97,7 @@ input:not([type=checkbox]), select {
 }
 input:not([type=checkbox]) { user-select: text; cursor: text; }
 input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
-a { color: light-dark(var(--accent), #7aa7ff); }
+a { color: inherit; }
 
 #buckets:empty { display: none; }
 #buckets { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
