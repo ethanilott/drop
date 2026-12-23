@@ -10,6 +10,7 @@ const screens = ['files', 'login', 'bucket', 'settings'];
 
 let files = [];
 let transfers = [];
+let refreshError = '';
 const saved = new Map(); // file name and date -> path of its download
 
 function show(screen) {
@@ -109,8 +110,10 @@ async function refresh() {
   try {
     files = await App.Files();
     render();
+    if ($('error').textContent === refreshError) showError('');
   } catch (err) {
     showError(err.message);
+    refreshError = $('error').textContent;
   }
 }
 
