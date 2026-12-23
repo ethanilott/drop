@@ -1,0 +1,318 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/ethanilott/drop/app/store"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+// App has the methods the window calls.
+type App struct {
+	app  *application.App
+	ctx  context.Context
+	work sync.WaitGroup
+
+	mu        sync.Mutex
+	store     *store.Store
+	bucket    string
+	transfers []*Transfer
+}
+
+// Transfer is a file being uploaded or downloaded.
+type Transfer struct {
+	Name   string `json:"name"`
+	Upload bool   `json:"upload"`
+	Done   int64  `json:"done"`
+	Size   int64  `json:"size"`
+}
+
+var (
+	errNoLogin  = errors.New("not connected to AWS")
+	errNoBucket = errors.New("no bucket chosen")
+)
+
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	a.ctx = ctx
+	return nil
+}
+
+// ServiceShutdown waits for cancelled downloads to remove their partial files.
+func (a *App) ServiceShutdown() error {
+	a.work.Wait()
+	return nil
+}
+
+func (a *App) openWindow() {
+	if w, ok := a.app.Window.GetByName("main"); ok {
+		w.Show()
+		w.UnMinimise()
+		w.Focus()
+		return
+	}
+
+	background := application.NewRGB(255, 255, 255)
+	if a.app.Env.IsDarkMode() {
+		background = application.NewRGB(28, 28, 30)
+	}
+	w := a.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "main",
+		Title:            "Drop",
+		Width:            420,
+		Height:           560,
+		MinWidth:         360,
+		MinHeight:        400,
+		BackgroundColour: background,
+		EnableFileDrop:   true,
+	})
+	w.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		a.upload(e.Context().DroppedFiles())
+	})
+}
+
+// fromTray runs a tray action and opens the window if it fails, since that is
+// where setup and errors are shown.
+func (a *App) fromTray(action func() error) {
+	if err := action(); err != nil {
+		a.openWindow()
+		a.app.Event.Emit("error", err.Error())
+	}
+}
+
+func (a *App) connect() (*store.Store, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.store != nil {
+		return a.store, nil
+	}
+	ok, err := store.LoggedIn(a.ctx)
+	if err != nil {
+		return nil, short(err)
+	}
+	if !ok {
+		return nil, errNoLogin
+	}
+	c, err := store.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	if c.Bucket == "" {
+		return nil, errNoBucket
+	}
+	s, _, err := store.Open(a.ctx, c)
+	if err != nil {
+		return nil, short(err)
+	}
+	a.store, a.bucket = s, c.Bucket
+	return s, nil
+}
+
+func short(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(store.Message(err))
+}
+
+// Screen returns which screen to show: "login", "bucket" or "files".
+func (a *App) Screen() (string, error) {
+	_, err := a.connect()
+	switch err {
+	case errNoLogin:
+		return "login", nil
+	case errNoBucket:
+		return "bucket", nil
+	}
+	return "files", err
+}
+
+func (a *App) Login(id, secret string) error {
+	return short(store.SaveLogin(a.ctx, id, secret))
+}
+
+func (a *App) Buckets() ([]string, error) {
+	names, err := store.Buckets(a.ctx)
+	return names, short(err)
+}
+
+func (a *App) UseBucket(name string) error {
+	s, c, err := store.Open(a.ctx, store.Config{Bucket: name})
+	if err != nil {
+		return short(err)
+	}
+	if _, err := s.Files(a.ctx); err != nil {
+		return short(err)
+	}
+	if err := c.Save(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.store, a.bucket = s, name
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *App) CreateBucket(region string) error {
+	c, err := store.CreateBucket(a.ctx, region)
+	if err != nil {
+		return short(err)
+	}
+	return a.UseBucket(c.Bucket)
+}
+
+func (a *App) Bucket() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.bucket
+}
+
+func (a *App) StartsAtLogin() (bool, error) {
+	return a.app.Autostart.IsEnabled()
+}
+
+func (a *App) SetStartAtLogin(on bool) error {
+	if on {
+		return a.app.Autostart.EnableWithOptions(application.AutostartOptions{Arguments: []string{backgroundArg}})
+	}
+	return a.app.Autostart.Disable()
+}
+
+func (a *App) SendClipboard() error {
+	s, err := a.connect()
+	if err != nil {
+		return err
+	}
+	text, ok := a.app.Clipboard.Text()
+	if !ok || text == "" {
+		return errors.New("there is no text on the clipboard")
+	}
+	return short(s.SetClip(a.ctx, text))
+}
+
+func (a *App) GetClipboard() error {
+	s, err := a.connect()
+	if err != nil {
+		return err
+	}
+	text, err := s.Clip(a.ctx)
+	if err != nil {
+		return short(err)
+	}
+	if !a.app.Clipboard.SetText(text) {
+		return errors.New("couldn't write to the clipboard")
+	}
+	return nil
+}
+
+func (a *App) Files() ([]store.File, error) {
+	s, err := a.connect()
+	if err != nil {
+		return nil, err
+	}
+	files, err := s.Files(a.ctx)
+	return files, short(err)
+}
+
+// AddFiles asks for files and uploads them.
+func (a *App) AddFiles() error {
+	dialog := a.app.Dialog.OpenFile().CanChooseFiles(true)
+	if w, ok := a.app.Window.GetByName("main"); ok {
+		dialog.AttachToWindow(w)
+	}
+	paths, err := dialog.PromptForMultipleSelection()
+	if err != nil {
+		return err
+	}
+	a.upload(paths)
+	return nil
+}
+
+func (a *App) upload(paths []string) {
+	a.work.Go(func() {
+		s, err := a.connect()
+		if err != nil {
+			a.app.Event.Emit("error", err.Error())
+			return
+		}
+		var queue []*Transfer
+		for _, path := range paths {
+			t := &Transfer{Name: filepath.Base(path), Upload: true}
+			if info, err := os.Stat(path); err == nil {
+				t.Size = info.Size()
+			}
+			queue = append(queue, t)
+		}
+		a.start(queue...)
+		for i, path := range paths {
+			err := s.Upload(a.ctx, path, a.progress(queue[i]))
+			a.finish(queue[i])
+			if err != nil {
+				a.app.Event.Emit("error", "couldn't send "+queue[i].Name+": "+store.Message(err))
+			}
+			a.app.Event.Emit("files")
+		}
+	})
+}
+
+// Download saves a file to the Downloads folder and returns its path.
+func (a *App) Download(name string, size int64) (string, error) {
+	a.work.Add(1)
+	defer a.work.Done()
+	s, err := a.connect()
+	if err != nil {
+		return "", err
+	}
+	t := &Transfer{Name: name, Size: size}
+	a.start(t)
+	defer a.finish(t)
+	path, err := s.Download(a.ctx, name, application.Path(application.PathDownload), a.progress(t))
+	return path, short(err)
+}
+
+func (a *App) ShowInFolder(path string) error {
+	return a.app.Env.OpenFileManager(path, true)
+}
+
+func (a *App) Transfers() []Transfer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	list := []Transfer{}
+	for _, t := range a.transfers {
+		list = append(list, *t)
+	}
+	return list
+}
+
+func (a *App) start(t ...*Transfer) {
+	a.mu.Lock()
+	a.transfers = append(a.transfers, t...)
+	a.mu.Unlock()
+	a.app.Event.Emit("transfers", a.Transfers())
+}
+
+func (a *App) finish(t *Transfer) {
+	a.mu.Lock()
+	a.transfers = slices.DeleteFunc(a.transfers, func(other *Transfer) bool { return other == t })
+	a.mu.Unlock()
+	a.app.Event.Emit("transfers", a.Transfers())
+}
+
+func (a *App) progress(t *Transfer) func(int64) {
+	var last time.Time
+	return func(done int64) {
+		a.mu.Lock()
+		t.Done = done
+		a.mu.Unlock()
+		if time.Since(last) > 100*time.Millisecond {
+			last = time.Now()
+			a.app.Event.Emit("transfers", a.Transfers())
+		}
+	}
+}
