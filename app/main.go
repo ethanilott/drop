@@ -17,8 +17,11 @@ var frontend embed.FS
 //go:embed build/tray.png
 var trayIcon []byte
 
-//go:embed build/tray-mac.png
-var trayIconMac []byte
+//go:embed build/tray-black.png
+var trayIconBlack []byte
+
+//go:embed build/tray-white.png
+var trayIconWhite []byte
 
 const (
 	// Passed when the app starts at login, so it opens in the tray only.
@@ -63,9 +66,14 @@ func main() {
 	tray := app.SystemTray.New()
 	tray.SetTooltip("Drop")
 	tray.SetMenu(menu)
-	if runtime.GOOS == "darwin" {
-		tray.SetTemplateIcon(trayIconMac)
-	} else {
+	switch runtime.GOOS {
+	case "darwin":
+		tray.SetTemplateIcon(trayIconBlack)
+	case "windows":
+		tray.SetIcon(trayIconBlack)
+		tray.SetDarkModeIcon(trayIconWhite)
+		tray.OnClick(drop.openWindow)
+	default:
 		tray.SetIcon(trayIcon)
 		tray.OnClick(drop.openWindow)
 	}
