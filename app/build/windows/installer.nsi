@@ -15,7 +15,7 @@ VIAddVersionKey "ProductName" "Drop"
 VIAddVersionKey "FileDescription" "Drop Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" ""
+VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 ethanilott"
 
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"

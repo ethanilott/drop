@@ -9,10 +9,16 @@ license: MIT
 contents:
   - src: bin/drop
     dst: /usr/bin/drop
+    file_info:
+      mode: 0755
   - src: build/linux/drop.desktop
     dst: /usr/share/applications/drop.desktop
+    file_info:
+      mode: 0644
   - src: build/appicon.png
-    dst: /usr/share/icons/hicolor/1024x1024/apps/drop.png
+    dst: /usr/share/pixmaps/drop.png
+    file_info:
+      mode: 0644
 
 overrides:
   deb:
