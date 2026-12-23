@@ -143,7 +143,11 @@ func (a *App) Buckets() ([]string, error) {
 }
 
 func (a *App) UseBucket(name string) error {
-	s, c, err := store.Open(a.ctx, store.Config{Bucket: name})
+	return a.use(store.Config{Bucket: name})
+}
+
+func (a *App) use(c store.Config) error {
+	s, c, err := store.Open(a.ctx, c)
 	if err != nil {
 		return short(err)
 	}
@@ -154,7 +158,7 @@ func (a *App) UseBucket(name string) error {
 		return err
 	}
 	a.mu.Lock()
-	a.store, a.bucket = s, name
+	a.store, a.bucket = s, c.Bucket
 	a.mu.Unlock()
 	return nil
 }
@@ -164,7 +168,7 @@ func (a *App) CreateBucket(region string) error {
 	if err != nil {
 		return short(err)
 	}
-	return a.UseBucket(c.Bucket)
+	return a.use(c)
 }
 
 func (a *App) Bucket() string {

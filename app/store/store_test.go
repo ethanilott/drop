@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -208,6 +209,28 @@ func TestDownloadStaysInFolder(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(parent); len(entries) != 1 {
 		t.Errorf("files written outside the folder: %v", entries)
+	}
+}
+
+func TestCancelledDownloadLeavesNoFile(t *testing.T) {
+	startS3(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	if _, err := open(t).Download(ctx, "a.txt", dir, func(int64) { cancel() }); err == nil {
+		t.Fatal("expected an error")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("partial file left behind: %v", entries)
 	}
 }
 

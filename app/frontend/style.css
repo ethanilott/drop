@@ -99,6 +99,7 @@ input:not([type=checkbox]) { user-select: text; cursor: text; }
 input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 a { color: light-dark(var(--accent), #7aa7ff); }
 
+#buckets:empty { display: none; }
 #buckets { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
 #buckets button { width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 
