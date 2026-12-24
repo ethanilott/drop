@@ -3,13 +3,16 @@ package store
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,12 +28,13 @@ type fakeS3 struct {
 	objects  map[string]object // "bucket/key"
 	buckets  map[string]bool
 	settings map[string]string // "publicAccessBlock", "policy", ...
+	uploads  map[string]int    // size of each unfinished upload in parts
 	fail     string            // setting to reject
 	badLogin bool
 }
 
 func startS3(t *testing.T) *fakeS3 {
-	f := &fakeS3{objects: map[string]object{}, buckets: map[string]bool{"drop-test": true}, settings: map[string]string{}}
+	f := &fakeS3{objects: map[string]object{}, buckets: map[string]bool{"drop-test": true}, settings: map[string]string{}, uploads: map[string]int{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 
@@ -125,6 +129,19 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		xml.NewEncoder(w).Encode(list)
+	case r.Method == "POST" && r.URL.Query().Has("uploads"):
+		f.uploads[key] = 0
+		io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>`+url.QueryEscape(key)+`</UploadId></InitiateMultipartUploadResult>`)
+	case r.Method == "PUT" && r.URL.Query().Has("uploadId"):
+		f.uploads[key] += len(body)
+		w.Header().Set("ETag", `"x"`)
+	case r.Method == "POST":
+		f.objects[bucket+"/"+key] = object{fmt.Sprintf("%d bytes in parts", f.uploads[key]), time.Now()}
+		delete(f.uploads, key)
+		io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"x"</ETag></CompleteMultipartUploadResult>`)
+	case r.Method == "DELETE" && r.URL.Query().Has("uploadId"):
+		delete(f.uploads, key)
+		w.WriteHeader(204)
 	case r.Method == "PUT":
 		f.objects[bucket+"/"+key] = object{string(body), time.Now()}
 	case r.Method == "DELETE":
@@ -200,6 +217,45 @@ func TestUploadAndDownload(t *testing.T) {
 		if data, _ := os.ReadFile(got); string(data) != "hello" {
 			t.Errorf("%s contains %q", got, data)
 		}
+	}
+}
+
+func largeFile(t *testing.T) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "large.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(partsOver + 1); err != nil {
+		t.Fatal(err)
+	}
+	return f.Name()
+}
+
+func TestLargeUpload(t *testing.T) {
+	f := startS3(t)
+	var sent atomic.Int64
+	if err := open(t).Upload(t.Context(), largeFile(t), func(n int64) { sent.Store(max(sent.Load(), n)) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.objects["drop-test/files/large.bin"].body, fmt.Sprintf("%d bytes in parts", partsOver+1); got != want {
+		t.Errorf("uploaded %q, want %q", got, want)
+	}
+	if sent.Load() != partsOver+1 {
+		t.Errorf("reported %d bytes sent", sent.Load())
+	}
+}
+
+func TestCancelledLargeUploadLeavesNoParts(t *testing.T) {
+	f := startS3(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := open(t).Upload(ctx, largeFile(t), func(int64) { cancel() }); err == nil {
+		t.Fatal("expected an error")
+	}
+	if len(f.uploads) != 0 || len(f.objects) != 0 {
+		t.Errorf("left behind parts %v and files %v", f.uploads, f.objects)
 	}
 }
 

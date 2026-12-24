@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -26,8 +27,9 @@ const (
 	clipKey    = "clip.txt"
 )
 
-// S3 rejects larger objects in a single PutObject.
-const maxUpload = 5 << 30
+// Larger files are sent in parts, so a dropped connection only repeats one part.
+// Smaller ones go in one request, which reports progress more smoothly.
+const partsOver = 100 << 20
 
 type Store struct {
 	client *s3.Client
@@ -79,8 +81,8 @@ func (s *Store) Upload(ctx context.Context, path string, progress func(sent int6
 	if info.IsDir() {
 		return errors.New("folders can't be sent, zip it first")
 	}
-	if info.Size() > maxUpload {
-		return errors.New("files over 5 GB can't be sent")
+	if info.Size() > partsOver {
+		return s.uploadParts(ctx, f, progress)
 	}
 
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
@@ -90,6 +92,26 @@ func (s *Store) Upload(ctx context.Context, path string, progress func(sent int6
 		ContentLength: aws.Int64(info.Size()),
 	})
 	return err
+}
+
+func (s *Store) uploadParts(ctx context.Context, f *os.File, progress func(sent int64)) error {
+	client := transfermanager.New(s.client, func(o *transfermanager.Options) {
+		// Without this, the parts of a cancelled upload are left in the bucket.
+		o.FailTimeout = 10 * time.Second
+		o.ObjectProgressListeners.Register(partProgress(progress))
+	})
+	_, err := client.UploadObject(ctx, &transfermanager.UploadObjectInput{
+		Bucket: &s.bucket,
+		Key:    aws.String(filePrefix + filepath.Base(f.Name())),
+		Body:   f,
+	})
+	return err
+}
+
+type partProgress func(sent int64)
+
+func (p partProgress) OnObjectBytesTransferred(_ context.Context, e *transfermanager.ObjectBytesTransferredEvent) {
+	p(e.BytesTransferred)
 }
 
 // Download saves a file into dir and returns the path it was saved to.

@@ -376,9 +376,12 @@ func (a *App) progress(t *Transfer) func(int64) {
 	return func(done int64) {
 		a.mu.Lock()
 		t.Done = done
-		a.mu.Unlock()
-		if time.Since(last) > 100*time.Millisecond {
+		due := time.Since(last) > 100*time.Millisecond
+		if due {
 			last = time.Now()
+		}
+		a.mu.Unlock()
+		if due {
 			a.app.Event.Emit("transfers", a.Transfers())
 		}
 	}
