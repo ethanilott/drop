@@ -1,14 +1,61 @@
 # drop
 
-A CLI for moving files and clipboard text between machines through an S3 bucket.
+Moves files and clipboard text between computers through a private S3 bucket, or keeps files there as storage. There is a desktop app for Windows, macOS and Linux, and a CLI.
 
 ## How it works
 
-- `infra/` is an AWS CDK stack with one S3 bucket. Public access is blocked, objects are encrypted with S3-managed keys, non-TLS requests are rejected, and objects expire after 7 days.
-- `cli/drop.js` reads and writes the bucket directly with the AWS SDK, using the local AWS credentials. There is no server.
-- Clipboard access uses OS tools: PowerShell on Windows, `pbcopy`/`pbpaste` on macOS, `xclip` on Linux.
+- Everything goes through one S3 bucket in your AWS account. In buckets that Drop creates, public access is blocked, objects are encrypted with S3-managed keys and non-TLS requests are rejected.
+- Files and clipboard text are deleted after 7 days by default. The app can change this, or keep them forever.
+- The app and the CLI talk to S3 directly, using the local AWS credentials. There is no server.
+- `app/` is the desktop app, written in Go with [Wails](https://wails.io). `cli/drop.js` is the CLI, written in Node. They store objects under the same names, so both see the same files and clipboard text.
+- `infra/` is an AWS CDK stack that creates the bucket for CLI-only setups. The app can also create one.
 
-## Setup
+## Desktop app
+
+### Install
+
+Download the file for your system from [Releases](https://github.com/ethanilott/drop/releases):
+
+- Windows: `Drop-<version>-setup.exe`
+- macOS: `Drop-<version>.dmg`
+- Linux: `drop.deb` or `drop.rpm`
+
+The builds are not signed, so Windows and macOS show a warning the first time. On Windows, choose More info, then Run anyway. On macOS, allow the app under System Settings > Privacy & Security.
+
+### Setup
+
+On first launch the app uses the default AWS login on the computer. If there isn't one, it asks for an access key and saves it to `~/.aws/credentials`. Then choose a bucket or create one. New buckets can have a name, a region and a time to keep files.
+
+Any bucket in the account can be used, not only ones made by Drop. Drop only uses `files/` and `clip.txt` in it and doesn't change its access settings.
+
+On other computers, log in to the same AWS account and choose the same bucket.
+
+### Usage
+
+- Drop files on the window, or choose Add, to send them. The app asks before replacing a file with the same name.
+- Each file has buttons to download and delete it. Running transfers can be cancelled.
+- Send clipboard uploads the clipboard text. Get clipboard copies the uploaded text to the clipboard.
+- Closing the window keeps the app in the tray. The tray menu can also send and get the clipboard, and quit the app.
+- Settings has the bucket, how long it keeps files, the download folder and an option to start at login.
+
+"Keep files for" is a lifecycle rule on the bucket, so it applies to every computer and to the CLI. If the bucket has rules that Drop didn't make, it shows "Set in AWS" and can only be changed there.
+
+### Build
+
+Needs Go and the Wails CLI. Packaging on Windows also needs [NSIS](https://nsis.sourceforge.io) on the PATH. Linux needs the GTK 4 and WebKitGTK 6 development packages.
+
+```sh
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+cd app
+wails3 task build     # app
+wails3 task package   # installer or package for the current system
+```
+
+The output goes to `app/bin`. Pushing a `v*` tag builds all three systems and publishes a release.
+
+## CLI
+
+### Setup
 
 Needs Node 20+ and AWS credentials (`aws configure`). Every machine must use the same region as the bucket.
 
@@ -19,7 +66,7 @@ npm run deploy      # prints the BucketName output
 npm link            # puts `drop` on your PATH
 ```
 
-On other machines, run only `npm install` and `npm link`.
+If the bucket already exists, run only `npm install` and `npm link`.
 
 Set the bucket name on each machine:
 
@@ -28,7 +75,9 @@ setx DROP_BUCKET <BucketName>     # Windows, then open a new terminal
 export DROP_BUCKET=<BucketName>   # macOS/Linux
 ```
 
-## Usage
+The app also uses `DROP_BUCKET` if no bucket has been chosen in it.
+
+### Usage
 
 ```sh
 drop push <file...>   # upload files
@@ -38,16 +87,21 @@ drop clip             # upload clipboard text
 drop paste            # copy the uploaded text to the clipboard
 ```
 
-`pull` won't overwrite an existing local file. Pushing a file with an existing name replaces it.
+`pull` won't overwrite an existing local file.
 
 ## Tests
 
 ```sh
-npm test                # CDK assertion tests
-npx cdk synth --quiet   # check the stack synthesizes
+npm test                    # CDK assertion tests
+npx cdk synth --quiet       # check the stack synthesizes
+cd app && go test ./store   # app tests against a fake S3 server
 ```
 
 ## Limits
 
-- Files over 5 GB need a multipart upload, which the CLI doesn't do.
+- The CLI can't upload files over 5 GB. The app can, and the CLI can download them.
 - Folders aren't supported; zip them first.
+- The CLI replaces a file with the same name without asking.
+- S3 removes expired files once a day, so they can stay a day or two longer than set.
+- For a bucket made with `npm run deploy`, a later deploy that changes its lifecycle rule resets how long files are kept.
+- The Linux packages need GTK 4 and WebKitGTK 6. Some GNOME desktops need an extension to show tray icons.

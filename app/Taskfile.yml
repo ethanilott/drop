@@ -1,0 +1,74 @@
+version: '3'
+
+vars:
+  VERSION: '{{.VERSION | default "0.0.0"}}'
+  FLAGS: -tags production -trimpath
+
+tasks:
+  test:
+    cmds:
+      - go test ./store
+
+  build:
+    desc: Build the app into bin/
+    cmds:
+      - wails3 generate bindings -b
+      - task: build:{{OS}}
+
+  package:
+    desc: Build the installer or package for this system into bin/
+    cmds:
+      - task: build
+      - task: package:{{OS}}
+
+  build:windows:
+    internal: true
+    vars:
+      INFO: '{"fixed":{"file_version":"{{.VERSION}}"},"info":{"0409":{"ProductName":"Drop","FileDescription":"Drop","CompanyName":"ethanilott","ProductVersion":"{{.VERSION}}","FileVersion":"{{.VERSION}}"}}}'
+    cmds:
+      - echo '{{.INFO}}' > build/windows/info.json
+      - wails3 generate syso -arch amd64 -icon build/windows/icon.ico -manifest build/windows/drop.manifest -info build/windows/info.json -out drop_windows_amd64.syso
+      - go build {{.FLAGS}} -ldflags "-w -s -H windowsgui" -o bin/drop.exe .
+
+  build:darwin:
+    internal: true
+    env:
+      CGO_ENABLED: 1
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    cmds:
+      - GOARCH=amd64 go build {{.FLAGS}} -ldflags "-w -s" -o bin/drop-amd64 .
+      - GOARCH=arm64 go build {{.FLAGS}} -ldflags "-w -s" -o bin/drop-arm64 .
+      - lipo -create -output bin/drop bin/drop-amd64 bin/drop-arm64
+
+  build:linux:
+    internal: true
+    cmds:
+      - go build {{.FLAGS}} -ldflags "-w -s" -o bin/drop .
+
+  package:windows:
+    internal: true
+    cmds:
+      - wails3 generate webview2bootstrapper -dir build/windows
+      - makensis -V2 -DVERSION={{.VERSION}} build/windows/installer.nsi
+
+  package:darwin:
+    internal: true
+    vars:
+      CONTENTS: bin/dmg/Drop.app/Contents
+    cmds:
+      - rm -rf bin/dmg
+      - mkdir -p {{.CONTENTS}}/MacOS {{.CONTENTS}}/Resources
+      - cp bin/drop {{.CONTENTS}}/MacOS/
+      - cp build/darwin/icon.icns {{.CONTENTS}}/Resources/
+      - sed 's/VERSION/{{.VERSION}}/' build/darwin/Info.plist > {{.CONTENTS}}/Info.plist
+      - codesign --force --deep --sign - bin/dmg/Drop.app
+      - ln -s /Applications bin/dmg/Applications
+      - hdiutil create -ov -volname Drop -srcfolder bin/dmg -format UDZO bin/Drop-{{.VERSION}}.dmg
+
+  package:linux:
+    internal: true
+    env:
+      VERSION: '{{.VERSION}}'
+    cmds:
+      - wails3 tool package -name drop -format deb -config build/linux/nfpm.yaml -out bin
+      - wails3 tool package -name drop -format rpm -config build/linux/nfpm.yaml -out bin
