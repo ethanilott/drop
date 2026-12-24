@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -20,12 +21,12 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
 )
 
 const (
 	bucketPrefix  = "drop-"
 	defaultRegion = "us-east-1"
-	expireDays    = 7
 )
 
 // Config is the bucket this computer uses.
@@ -130,14 +131,21 @@ func Buckets(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// CreateBucket makes a bucket with the same settings as infra/stack.js.
-func CreateBucket(ctx context.Context, region string) (Config, error) {
-	c := Config{Bucket: bucketPrefix + strings.ToLower(rand.Text()), Region: region}
+// CreateBucket makes a private bucket like the one in infra/stack.js. It picks a
+// random name if name is empty, and keeps files for the given days as in KeepDays.
+func CreateBucket(ctx context.Context, name, region string, days int32) (Config, error) {
+	c := Config{Bucket: bucketPrefix + cmp.Or(name, strings.ToLower(rand.Text())), Region: region}
 	cfg, err := loadAWS(ctx, region)
 	if err != nil {
 		return c, err
 	}
 	client := s3.NewFromConfig(cfg)
+
+	// In us-east-1, creating a bucket you already own succeeds, and the settings
+	// below would then replace the ones it has.
+	if _, err := bucketRegion(ctx, client, c.Bucket); err == nil {
+		return c, fmt.Errorf("the name %s is already taken", c.Bucket)
+	}
 
 	in := &s3.CreateBucketInput{Bucket: &c.Bucket}
 	// us-east-1 is the default and S3 rejects it as an explicit location.
@@ -149,14 +157,14 @@ func CreateBucket(ctx context.Context, region string) (Config, error) {
 	if _, err := client.CreateBucket(ctx, in); err != nil {
 		return c, err
 	}
-	if err := secureBucket(ctx, client, c.Bucket); err != nil {
+	if err := secureBucket(ctx, client, c.Bucket, days); err != nil {
 		client.DeleteBucket(context.WithoutCancel(ctx), &s3.DeleteBucketInput{Bucket: &c.Bucket})
 		return c, err
 	}
 	return c, nil
 }
 
-func secureBucket(ctx context.Context, client *s3.Client, bucket string) error {
+func secureBucket(ctx context.Context, client *s3.Client, bucket string, days int32) error {
 	_, err := client.PutPublicAccessBlock(ctx, &s3.PutPublicAccessBlockInput{
 		Bucket: &bucket,
 		PublicAccessBlockConfiguration: &types.PublicAccessBlockConfiguration{
@@ -185,14 +193,8 @@ func secureBucket(ctx context.Context, client *s3.Client, bucket string) error {
 	}
 
 	_, err = client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
-		Bucket: &bucket,
-		LifecycleConfiguration: &types.BucketLifecycleConfiguration{
-			Rules: []types.LifecycleRule{{
-				Status:     types.ExpirationStatusEnabled,
-				Filter:     &types.LifecycleRuleFilter{Prefix: aws.String("")},
-				Expiration: &types.LifecycleExpiration{Days: aws.Int32(expireDays)},
-			}},
-		},
+		Bucket:                 &bucket,
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: keepRules(days)},
 	})
 	if err != nil {
 		return err
@@ -210,6 +212,85 @@ func secureBucket(ctx context.Context, client *s3.Client, bucket string) error {
 				"Condition": {"Bool": {"aws:SecureTransport": "false"}}
 			}]
 		}`, bucket)),
+	})
+	return err
+}
+
+// keepRules covers only what Drop stores, so nothing else in the bucket expires.
+func keepRules(days int32) []types.LifecycleRule {
+	return []types.LifecycleRule{keepRule(filePrefix, days), keepRule(clipKey, days)}
+}
+
+func keepRule(prefix string, days int32) types.LifecycleRule {
+	rule := types.LifecycleRule{
+		Status: types.ExpirationStatusEnabled,
+		Filter: &types.LifecycleRuleFilter{Prefix: &prefix},
+		// Parts of an upload that was cut off are billed but not listed.
+		AbortIncompleteMultipartUpload: &types.AbortIncompleteMultipartUpload{DaysAfterInitiation: aws.Int32(1)},
+	}
+	if days > 0 {
+		rule.Expiration = &types.LifecycleExpiration{Days: &days}
+	}
+	return rule
+}
+
+// KeepDays returns how many days the bucket keeps files, with 0 meaning forever.
+// ok is false if the bucket has rules that aren't Drop's or can't be read.
+func (s *Store) KeepDays(ctx context.Context) (days int32, ok bool, err error) {
+	out, err := s.client.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &s.bucket})
+	if api, isAPI := errors.AsType[smithy.APIError](err); isAPI {
+		switch api.ErrorCode() {
+		case "NoSuchLifecycleConfiguration":
+			return 0, true, nil
+		case "AccessDenied":
+			return 0, false, nil
+		}
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	for i, rule := range out.Rules {
+		n, ours := s.ruleDays(rule)
+		if !ours || i > 0 && n != days {
+			return 0, false, nil
+		}
+		days = n
+	}
+	return days, true, nil
+}
+
+func (s *Store) ruleDays(rule types.LifecycleRule) (days int32, ours bool) {
+	if rule.Filter == nil || rule.Filter.Prefix == nil {
+		return 0, false
+	}
+	prefix := *rule.Filter.Prefix
+	// infra/stack.js makes one rule for the whole bucket.
+	whole := prefix == "" && strings.HasPrefix(s.bucket, bucketPrefix)
+	if prefix != filePrefix && prefix != clipKey && !whole {
+		return 0, false
+	}
+	if rule.Expiration != nil {
+		days = aws.ToInt32(rule.Expiration.Days)
+	}
+	// Anything beyond a plain rule, such as a tag filter, would be lost by SetKeepDays.
+	plain := keepRule(prefix, days)
+	plain.ID = rule.ID
+	plain.AbortIncompleteMultipartUpload = rule.AbortIncompleteMultipartUpload
+	return days, reflect.DeepEqual(rule, plain)
+}
+
+// SetKeepDays changes how long the bucket keeps files, as in KeepDays.
+func (s *Store) SetKeepDays(ctx context.Context, days int32) error {
+	_, ok, err := s.KeepDays(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("this bucket's rules can only be changed in AWS")
+	}
+	_, err = s.client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
+		Bucket:                 &s.bucket,
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: keepRules(days)},
 	})
 	return err
 }

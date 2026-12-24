@@ -168,8 +168,8 @@ func (a *App) use(c store.Config) error {
 	return nil
 }
 
-func (a *App) CreateBucket(region string) error {
-	c, err := store.CreateBucket(a.ctx, region)
+func (a *App) CreateBucket(name, region string, days int32) error {
+	c, err := store.CreateBucket(a.ctx, name, region, days)
 	if err != nil {
 		return short(err)
 	}
@@ -180,6 +180,23 @@ func (a *App) Bucket() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.bucket
+}
+
+func (a *App) KeepDays() (days int32, ok bool, err error) {
+	s, err := a.connect()
+	if err != nil {
+		return 0, false, err
+	}
+	days, ok, err = s.KeepDays(a.ctx)
+	return days, ok, short(err)
+}
+
+func (a *App) SetKeepDays(days int32) error {
+	s, err := a.connect()
+	if err != nil {
+		return err
+	}
+	return short(s.SetKeepDays(a.ctx, days))
 }
 
 func (a *App) StartsAtLogin() (bool, error) {

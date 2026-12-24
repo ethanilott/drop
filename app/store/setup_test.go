@@ -9,7 +9,7 @@ import (
 
 func TestCreateBucket(t *testing.T) {
 	f := startS3(t)
-	c, err := CreateBucket(t.Context(), "eu-west-1")
+	c, err := CreateBucket(t.Context(), "", "eu-west-1", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestCreateBucket(t *testing.T) {
 		"create":            "<LocationConstraint>eu-west-1</LocationConstraint>",
 		"publicAccessBlock": "<RestrictPublicBuckets>true</RestrictPublicBuckets>",
 		"encryption":        "<SSEAlgorithm>AES256</SSEAlgorithm>",
-		"lifecycle":         "<Days>7</Days>",
+		"lifecycle":         "<Days>30</Days>",
 		"policy":            `"aws:SecureTransport": "false"`,
 	} {
 		if !strings.Contains(f.settings[setting], want) {
@@ -34,13 +34,96 @@ func TestCreateBucketCleansUpOnFailure(t *testing.T) {
 		t.Run(setting, func(t *testing.T) {
 			f := startS3(t)
 			f.fail = setting
-			if _, err := CreateBucket(t.Context(), "us-east-1"); err == nil {
+			if _, err := CreateBucket(t.Context(), "", "us-east-1", 7); err == nil {
 				t.Fatal("expected an error")
 			}
 			if len(f.buckets) != 1 {
 				t.Errorf("bucket left behind: %v", f.buckets)
 			}
 		})
+	}
+}
+
+func TestCreateBucketName(t *testing.T) {
+	f := startS3(t)
+	c, err := CreateBucket(t.Context(), "photos", "us-east-1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Bucket != "drop-photos" || !f.buckets["drop-photos"] {
+		t.Errorf("created %q", c.Bucket)
+	}
+	rules := f.settings["lifecycle"]
+	if _, err := CreateBucket(t.Context(), "photos", "us-east-1", 7); err == nil {
+		t.Error("expected an error for a name that is taken")
+	}
+	if !f.buckets["drop-photos"] || f.settings["lifecycle"] != rules {
+		t.Error("the existing bucket was changed")
+	}
+}
+
+func TestKeepDays(t *testing.T) {
+	f := startS3(t)
+	s := open(t)
+	if days, ok, err := s.KeepDays(t.Context()); days != 0 || !ok || err != nil {
+		t.Errorf("no rules: got %d, %v, %v", days, ok, err)
+	}
+	for _, want := range []int32{1, 7, 365, 0} {
+		if err := s.SetKeepDays(t.Context(), want); err != nil {
+			t.Fatal(err)
+		}
+		if days, ok, err := s.KeepDays(t.Context()); days != want || !ok || err != nil {
+			t.Errorf("got %d, %v, %v, want %d", days, ok, err, want)
+		}
+		rules := f.settings["lifecycle"]
+		if !strings.Contains(rules, "<Prefix>files/</Prefix>") || !strings.Contains(rules, "<Prefix>clip.txt</Prefix>") ||
+			strings.Count(rules, "<Prefix>") != 2 {
+			t.Errorf("rules cover something else: %s", rules)
+		}
+	}
+}
+
+func TestKeepDaysLeavesOtherRulesAlone(t *testing.T) {
+	const week = `<Status>Enabled</Status><Expiration><Days>7</Days></Expiration>`
+	for _, test := range []struct {
+		name, bucket, rules string
+		ok                  bool
+	}{
+		{"bucket made by the CLI stack", "drop-test", `<Rule><ID>x</ID><Filter><Prefix></Prefix></Filter>` + week + `</Rule>`, true},
+		{"whole bucket used for other things", "photos", `<Rule><Filter><Prefix></Prefix></Filter>` + week + `</Rule>`, false},
+		{"another folder", "drop-test", `<Rule><Filter><Prefix>logs/</Prefix></Filter>` + week + `</Rule>`, false},
+		{"tag filter", "drop-test", `<Rule><Filter><Tag><Key>a</Key><Value>b</Value></Tag></Filter>` + week + `</Rule>`, false},
+		{"storage class", "drop-test", `<Rule><Filter><Prefix>files/</Prefix></Filter>` + week +
+			`<Transition><Days>1</Days><StorageClass>GLACIER</StorageClass></Transition></Rule>`, false},
+		{"turned off", "drop-test", `<Rule><Filter><Prefix>files/</Prefix></Filter><Status>Disabled</Status><Expiration><Days>7</Days></Expiration></Rule>`, false},
+		{"different times", "drop-test", `<Rule><Filter><Prefix>files/</Prefix></Filter>` + week +
+			`</Rule><Rule><Filter><Prefix>clip.txt</Prefix></Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule>`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := startS3(t)
+			before := `<LifecycleConfiguration>` + test.rules + `</LifecycleConfiguration>`
+			f.settings["lifecycle"] = before
+			s, _, err := Open(t.Context(), Config{Bucket: test.bucket, Region: "us-east-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			days, ok, err := s.KeepDays(t.Context())
+			if ok != test.ok || err != nil || ok && days != 7 {
+				t.Errorf("got %d, %v, %v", days, ok, err)
+			}
+			err = s.SetKeepDays(t.Context(), 30)
+			if changed := f.settings["lifecycle"] != before; changed != test.ok || (err == nil) != test.ok {
+				t.Errorf("changed = %v, error = %v", changed, err)
+			}
+		})
+	}
+}
+
+func TestKeepDaysNotAllowed(t *testing.T) {
+	f := startS3(t)
+	f.fail = "lifecycle"
+	if _, ok, err := open(t).KeepDays(t.Context()); ok || err != nil {
+		t.Errorf("got %v, %v", ok, err)
 	}
 }
 

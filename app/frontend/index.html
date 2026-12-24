@@ -22,7 +22,10 @@
     </div>
     <ul id="list" aria-label="Files"></ul>
     <p id="empty" hidden></p>
-    <small id="summary"></small>
+    <div class="row footer">
+      <small id="summary" class="grow"></small>
+      <small id="kept"></small>
+    </div>
   </main>
 
   <main id="login" hidden>
@@ -41,10 +44,15 @@
     <h1 id="bucket-title"></h1>
     <ul id="buckets"></ul>
     <form id="name-form" hidden>
-      <label>Bucket name <input name="name" autocomplete="off" spellcheck="false" required></label>
-      <div class="row end"><button>Use</button></div>
+      <label>Bucket name
+        <span class="row"><input name="name" class="grow" autocomplete="off" spellcheck="false" required><button>Use</button></span>
+      </label>
     </form>
+    <a id="other-bucket" href="#">Use another bucket</a>
     <form id="create-form">
+      <label>New bucket name (optional)
+        <span class="row">drop-<input name="name" class="grow" autocomplete="off" spellcheck="false" maxlength="58" pattern="[a-z0-9\-]*[a-z0-9]" title="Use lowercase letters, numbers and hyphens."></span>
+      </label>
       <label>Region
         <select name="region">
           <option value="us-east-1">US East (N. Virginia)</option>
@@ -66,6 +74,7 @@
           <option value="ap-northeast-3">Asia Pacific (Osaka)</option>
         </select>
       </label>
+      <label>Keep files for <select name="days"></select></label>
       <div class="row end">
         <button type="button" id="bucket-back" hidden>Back</button>
         <button id="create-bucket">Create bucket</button>
@@ -79,6 +88,10 @@
       <span class="grow">Bucket<small id="bucket-name"></small></span>
       <button id="change-bucket">Change</button>
     </div>
+    <label class="row setting">
+      <span class="grow">Keep files for</span>
+      <select id="keep"></select>
+    </label>
     <label class="row setting">
       <span class="grow">Start at login</span>
       <input id="start-at-login" type="checkbox">

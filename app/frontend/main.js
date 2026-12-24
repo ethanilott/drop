@@ -7,11 +7,14 @@ const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 18V6h6l2 2.5h10V18z"/>
 const DELETE_ICON = '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4h5v3M6.5 7l1 13h9l1-13"/></svg>';
 const CANCEL_ICON = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
+const KEEP_DAYS = [1, 7, 30, 90, 365, 0]; // 0 is forever
+
 const $ = (id) => document.getElementById(id);
 const screens = ['files', 'login', 'bucket', 'settings'];
 
 let files = [];
 let transfers = [];
+let keepDays = null; // null if Drop can't tell or change it
 let refreshError = '';
 const saved = new Map(); // file key -> path of its download
 let rows = new Map(); // row key -> element
@@ -152,6 +155,31 @@ function render() {
   $('summary').textContent = files.length ? `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${size(total)}` : '';
 }
 
+function keepLabel(days) {
+  if (days === 0) return 'Forever';
+  if (days === 365) return '1 year';
+  return days === 1 ? '1 day' : `${days} days`;
+}
+
+function fillKeep(select, days) {
+  const choices = KEEP_DAYS.includes(days) ? KEEP_DAYS : [days, ...KEEP_DAYS];
+  select.replaceChildren(...choices.map((d) => new Option(keepLabel(d), d, false, d === days)));
+}
+
+function setKeep(days, unknown = '') {
+  keepDays = days;
+  $('keep').disabled = days === null;
+  if (days === null) $('keep').replaceChildren(new Option(unknown));
+  else fillKeep($('keep'), days);
+  $('kept').textContent = days === null ? '' : days ? `Kept for ${keepLabel(days)}` : 'Kept forever';
+}
+
+async function loadKeep() {
+  setKeep(null);
+  const [days, ok] = await App.KeepDays();
+  setKeep(ok ? days : null, 'Set in AWS');
+}
+
 async function refresh() {
   if ($('files').hidden) return;
   try {
@@ -179,7 +207,7 @@ async function start() {
     const screen = await App.Screen();
     show(screen);
     if (screen === 'bucket') await openBuckets();
-    if (screen === 'files') await refresh();
+    if (screen === 'files') await Promise.all([refresh(), loadKeep()]);
   } catch (err) {
     show('files');
     showError(err.message);
@@ -193,6 +221,8 @@ async function openBuckets() {
   $('bucket-title').textContent = 'Choose a bucket';
   $('buckets').replaceChildren();
   $('name-form').hidden = true;
+  $('other-bucket').hidden = false;
+  fillKeep($('create-form').elements.days, 7);
   try {
     const names = await App.Buckets();
     if (!names.length) $('bucket-title').textContent = 'Create a bucket';
@@ -206,10 +236,15 @@ async function openBuckets() {
       return li;
     }));
   } catch (err) {
-    // Some access keys can use a bucket but not list them, so allow typing its name.
-    $('name-form').hidden = false;
+    // Some access keys can use a bucket but not list them.
+    showNameForm();
     showError(err.message);
   }
+}
+
+function showNameForm() {
+  $('other-bucket').hidden = true;
+  $('name-form').hidden = false;
 }
 
 async function useBucket(button, action) {
@@ -234,13 +269,27 @@ $('open-settings').onclick = (e) => run(e.currentTarget, async () => {
   $('bucket-name').textContent = await App.Bucket();
   $('start-at-login').checked = await App.StartsAtLogin();
   show('settings');
+  await loadKeep();
 });
+$('keep').onchange = async (e) => {
+  const days = Number(e.currentTarget.value);
+  const shorter = (days || Infinity) < (keepDays || Infinity);
+  if ((!shorter || await ask(`Files older than ${keepLabel(days)} will be deleted.`, 'Change')) &&
+    await run($('keep'), () => App.SetKeepDays(days))) setKeep(days);
+  else setKeep(keepDays);
+};
 $('start-at-login').onchange = async (e) => {
   const box = e.currentTarget;
   if (!await run(box, () => App.SetStartAtLogin(box.checked))) box.checked = !box.checked;
 };
 $('settings-back').onclick = $('bucket-back').onclick = start;
 $('change-bucket').onclick = openBuckets;
+
+$('other-bucket').onclick = (e) => {
+  e.preventDefault();
+  showNameForm();
+  $('name-form').elements.name.focus();
+};
 
 $('key-help').onclick = (e) => {
   e.preventDefault();
@@ -261,8 +310,8 @@ $('name-form').onsubmit = (e) => {
 };
 $('create-form').onsubmit = (e) => {
   e.preventDefault();
-  const { region } = e.currentTarget.elements;
-  useBucket(e.submitter, () => App.CreateBucket(region.value));
+  const { name, region, days } = e.currentTarget.elements;
+  useBucket(e.submitter, () => App.CreateBucket(name.value, region.value, Number(days.value)));
 };
 
 Events.On('transfers', (e) => {

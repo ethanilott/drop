@@ -90,6 +90,18 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case key == "" && r.Method == "DELETE":
 		delete(f.buckets, bucket)
 		w.WriteHeader(204)
+	case key == "" && r.Method == "GET" && r.URL.Query().Has("lifecycle"):
+		if f.fail == "lifecycle" {
+			w.WriteHeader(403)
+			io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
+			return
+		}
+		if f.settings["lifecycle"] == "" {
+			w.WriteHeader(404)
+			io.WriteString(w, `<Error><Code>NoSuchLifecycleConfiguration</Code><Message>None</Message></Error>`)
+			return
+		}
+		io.WriteString(w, f.settings["lifecycle"])
 	case key == "" && r.Method == "HEAD":
 		if !f.buckets[bucket] {
 			w.WriteHeader(404)
