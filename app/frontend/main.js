@@ -231,6 +231,7 @@ async function openBuckets() {
   try {
     const names = await App.Buckets();
     if (!names.length) $('bucket-title').textContent = 'Create a bucket';
+    $('other-bucket').textContent = names.length ? 'Use another bucket' : 'Use an existing bucket';
     $('create-bucket').classList.toggle('primary', !names.length);
     $('buckets').replaceChildren(...names.map((name) => {
       const li = document.createElement('li');

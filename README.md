@@ -1,13 +1,14 @@
 # drop
 
-Moves files and clipboard text between computers through a private S3 bucket. There is a desktop app for Windows, macOS and Linux, and a CLI.
+Moves files and clipboard text between computers through a private S3 bucket, or keeps files there as storage. There is a desktop app for Windows, macOS and Linux, and a CLI.
 
 ## How it works
 
-- Everything goes through one S3 bucket in your AWS account. Public access is blocked, objects are encrypted with S3-managed keys, non-TLS requests are rejected, and objects expire after 7 days.
+- Everything goes through one S3 bucket in your AWS account. In buckets that Drop creates, public access is blocked, objects are encrypted with S3-managed keys and non-TLS requests are rejected.
+- Files and clipboard text are deleted after 7 days by default. The app can change this, or keep them forever.
 - The app and the CLI talk to S3 directly, using the local AWS credentials. There is no server.
 - `app/` is the desktop app, written in Go with [Wails](https://wails.io). `cli/drop.js` is the CLI, written in Node. They store objects under the same names, so both see the same files and clipboard text.
-- `infra/` is an AWS CDK stack that creates the bucket for CLI-only setups. The app can create one with the same settings.
+- `infra/` is an AWS CDK stack that creates the bucket for CLI-only setups. The app can also create one.
 
 ## Desktop app
 
@@ -23,17 +24,21 @@ The builds are not signed, so Windows and macOS show a warning the first time. O
 
 ### Setup
 
-On first launch the app uses the default AWS login on the computer. If there isn't one, it asks for an access key and saves it to `~/.aws/credentials`. Then choose an existing bucket or create a new one.
+On first launch the app uses the default AWS login on the computer. If there isn't one, it asks for an access key and saves it to `~/.aws/credentials`. Then choose a bucket or create one. New buckets can have a name, a region and a time to keep files.
+
+Any bucket in the account can be used, not only ones made by Drop. Drop only uses `files/` and `clip.txt` in it and doesn't change its access settings.
 
 On other computers, log in to the same AWS account and choose the same bucket.
 
 ### Usage
 
-- Drop files on the window, or choose Add, to send them.
-- The download button saves a file to the Downloads folder.
+- Drop files on the window, or choose Add, to send them. The app asks before replacing a file with the same name.
+- Each file has buttons to download and delete it. Running transfers can be cancelled.
 - Send clipboard uploads the clipboard text. Get clipboard copies the uploaded text to the clipboard.
 - Closing the window keeps the app in the tray. The tray menu can also send and get the clipboard, and quit the app.
-- Settings has the bucket and an option to start at login.
+- Settings has the bucket, how long it keeps files, the download folder and an option to start at login.
+
+"Keep files for" is a lifecycle rule on the bucket, so it applies to every computer and to the CLI. If the bucket has rules that Drop didn't make, it shows "Set in AWS" and can only be changed there.
 
 ### Build
 
@@ -94,7 +99,9 @@ cd app && go test ./store   # app tests against a fake S3 server
 
 ## Limits
 
-- Files over 5 GB need a multipart upload, which neither the app nor the CLI does.
+- The CLI can't upload files over 5 GB. The app can, and the CLI can download them.
 - Folders aren't supported; zip them first.
-- Sending a file with an existing name replaces it.
+- The CLI replaces a file with the same name without asking.
+- S3 removes expired files once a day, so they can stay a day or two longer than set.
+- For a bucket made with `npm run deploy`, a later deploy that changes its lifecycle rule resets how long files are kept.
 - The Linux packages need GTK 4 and WebKitGTK 6. Some GNOME desktops need an extension to show tray icons.
