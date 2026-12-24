@@ -29,10 +29,14 @@ const (
 	defaultRegion = "us-east-1"
 )
 
-// Config is the bucket this computer uses.
+// ErrNoBucket means this computer has no bucket chosen yet.
+var ErrNoBucket = errors.New("no bucket chosen")
+
+// Config is what the app remembers on this computer.
 type Config struct {
-	Bucket string `json:"bucket"`
-	Region string `json:"region"`
+	Bucket    string `json:"bucket,omitempty"`
+	Region    string `json:"region,omitempty"`
+	Downloads string `json:"downloads,omitempty"` // empty for the usual Downloads folder
 }
 
 func configPath() (string, error) {
@@ -40,9 +44,8 @@ func configPath() (string, error) {
 	return filepath.Join(dir, "drop", "config.json"), err
 }
 
-// LoadConfig returns the saved bucket, or DROP_BUCKET if none is saved.
 func LoadConfig() (Config, error) {
-	c := Config{Bucket: os.Getenv("DROP_BUCKET")}
+	var c Config
 	path, err := configPath()
 	if err != nil {
 		return c, err
@@ -82,8 +85,13 @@ func loadAWS(ctx context.Context, region string) (aws.Config, error) {
 	return cfg, err
 }
 
-// Open connects to a bucket, looking up its region if c doesn't have one.
+// Open connects to the bucket in c, or in DROP_BUCKET if c has none, looking up
+// its region if c doesn't have one.
 func Open(ctx context.Context, c Config) (*Store, Config, error) {
+	c.Bucket = cmp.Or(c.Bucket, os.Getenv("DROP_BUCKET"))
+	if c.Bucket == "" {
+		return nil, c, ErrNoBucket
+	}
 	cfg, err := loadAWS(ctx, c.Region)
 	if err != nil {
 		return nil, c, err

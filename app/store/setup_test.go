@@ -155,15 +155,28 @@ func TestOpenFindsRegion(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	startS3(t)
-	t.Setenv("DROP_BUCKET", "drop-env")
-	if c, err := LoadConfig(); err != nil || c.Bucket != "drop-env" {
+	if c, err := LoadConfig(); err != nil || c != (Config{}) {
 		t.Errorf("got %+v, %v", c, err)
 	}
-	want := Config{Bucket: "drop-saved", Region: "eu-west-1"}
+	want := Config{Bucket: "drop-saved", Region: "eu-west-1", Downloads: "folder"}
 	if err := want.Save(); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := LoadConfig(); err != nil || c != want {
+		t.Errorf("got %+v, %v", c, err)
+	}
+}
+
+func TestOpenChoosesBucket(t *testing.T) {
+	startS3(t)
+	if _, _, err := Open(t.Context(), Config{Downloads: "folder"}); err != ErrNoBucket {
+		t.Errorf("got %v, want ErrNoBucket", err)
+	}
+	t.Setenv("DROP_BUCKET", "drop-test")
+	if _, c, err := Open(t.Context(), Config{Downloads: "folder"}); err != nil || c.Bucket != "drop-test" {
+		t.Errorf("got %+v, %v", c, err)
+	}
+	if _, c, err := Open(t.Context(), Config{Bucket: "drop-saved", Region: "us-east-1"}); err != nil || c.Bucket != "drop-saved" {
 		t.Errorf("got %+v, %v", c, err)
 	}
 }

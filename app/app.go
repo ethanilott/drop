@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -39,10 +40,7 @@ type Transfer struct {
 	cancel context.CancelFunc
 }
 
-var (
-	errNoLogin  = errors.New("not connected to AWS")
-	errNoBucket = errors.New("no bucket chosen")
-)
+var errNoLogin = errors.New("not connected to AWS")
 
 func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	a.ctx = ctx
@@ -108,10 +106,10 @@ func (a *App) connect() (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.Bucket == "" {
-		return nil, errNoBucket
+	s, c, err := store.Open(a.ctx, c)
+	if err == store.ErrNoBucket {
+		return nil, err
 	}
-	s, _, err := store.Open(a.ctx, c)
 	if err != nil {
 		return nil, short(err)
 	}
@@ -132,7 +130,7 @@ func (a *App) Screen() (string, error) {
 	switch err {
 	case errNoLogin:
 		return "login", nil
-	case errNoBucket:
+	case store.ErrNoBucket:
 		return "bucket", nil
 	}
 	return "files", err
@@ -159,7 +157,12 @@ func (a *App) use(c store.Config) error {
 	if _, err := s.Files(a.ctx); err != nil {
 		return short(err)
 	}
-	if err := c.Save(); err != nil {
+	saved, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	saved.Bucket, saved.Region = c.Bucket, c.Region
+	if err := saved.Save(); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -251,7 +254,17 @@ func (a *App) ChooseFiles() ([]string, error) {
 	if w, ok := a.app.Window.GetByName("main"); ok {
 		dialog.AttachToWindow(w)
 	}
-	return dialog.PromptForMultipleSelection()
+	paths, err := dialog.PromptForMultipleSelection()
+	if cancelled(err) {
+		return nil, nil
+	}
+	return paths, err
+}
+
+// cancelled reports whether a file dialog was closed without choosing. Wails
+// returns an error for that on Windows only, and doesn't export it.
+func cancelled(err error) bool {
+	return err != nil && err.Error() == "cancelled by user"
 }
 
 // Existing returns the names of paths that would replace another file.
@@ -304,7 +317,37 @@ func (a *App) Upload(paths []string) {
 	})
 }
 
-// Download saves a file to the Downloads folder and returns its path, which is
+func (a *App) DownloadFolder() (string, error) {
+	c, err := store.LoadConfig()
+	return cmp.Or(c.Downloads, application.Path(application.PathDownload)), err
+}
+
+// ChooseDownloadFolder asks for a folder and returns the one now in use.
+func (a *App) ChooseDownloadFolder() (string, error) {
+	current, err := a.DownloadFolder()
+	if err != nil {
+		return "", err
+	}
+	dialog := a.app.Dialog.OpenFile().CanChooseDirectories(true).CanChooseFiles(false)
+	if w, ok := a.app.Window.GetByName("main"); ok {
+		dialog.AttachToWindow(w)
+	}
+	path, err := dialog.PromptForSingleSelection()
+	if cancelled(err) || err == nil && path == "" {
+		return current, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	c, err := store.LoadConfig()
+	if err != nil {
+		return "", err
+	}
+	c.Downloads = path
+	return path, c.Save()
+}
+
+// Download saves a file to the download folder and returns its path, which is
 // empty if the download was cancelled.
 func (a *App) Download(name string, size int64) (string, error) {
 	a.work.Add(1)
@@ -313,10 +356,14 @@ func (a *App) Download(name string, size int64) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	dir, err := a.DownloadFolder()
+	if err != nil {
+		return "", err
+	}
 	t := &Transfer{Name: name, Size: size}
 	a.start(t)
 	defer a.Cancel(t.ID)
-	path, err := s.Download(t.ctx, name, application.Path(application.PathDownload), a.progress(t))
+	path, err := s.Download(t.ctx, name, dir, a.progress(t))
 	if err != nil && t.ctx.Err() != nil {
 		return "", nil
 	}

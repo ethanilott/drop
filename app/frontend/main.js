@@ -253,6 +253,10 @@ async function useBucket(button, action) {
   await start();
 }
 
+function showFolder(path) {
+  $('download-folder').textContent = $('download-folder').title = path;
+}
+
 async function clip(button, action, done) {
   const label = button.textContent;
   if (!await run(button, action)) return;
@@ -267,6 +271,7 @@ $('add').onclick = (e) => run(e.currentTarget, async () => send(await App.Choose
 
 $('open-settings').onclick = (e) => run(e.currentTarget, async () => {
   $('bucket-name').textContent = await App.Bucket();
+  showFolder(await App.DownloadFolder());
   $('start-at-login').checked = await App.StartsAtLogin();
   show('settings');
   await loadKeep();
@@ -284,6 +289,7 @@ $('start-at-login').onchange = async (e) => {
 };
 $('settings-back').onclick = $('bucket-back').onclick = start;
 $('change-bucket').onclick = openBuckets;
+$('change-folder').onclick = (e) => run(e.currentTarget, async () => showFolder(await App.ChooseDownloadFolder()));
 
 $('other-bucket').onclick = (e) => {
   e.preventDefault();
