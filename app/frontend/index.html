@@ -16,12 +16,13 @@
         <svg viewBox="0 0 24 24"><path d="M4 8h8.5M17.5 8H20M4 16h2.5M11.5 16H20"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></svg>
       </button>
     </div>
-    <div class="row heading">
-      <h1>Files</h1>
+    <div class="row">
+      <input id="search" class="grow" type="search" placeholder="Search files" aria-label="Search files" autocomplete="off" spellcheck="false">
       <button id="add">Add</button>
     </div>
-    <ul id="list"></ul>
-    <p id="empty" hidden>Drop files here to send them.</p>
+    <ul id="list" aria-label="Files"></ul>
+    <p id="empty" hidden></p>
+    <small id="summary"></small>
   </main>
 
   <main id="login" hidden>
@@ -86,5 +87,15 @@
   </main>
 
   <p id="error" role="alert" hidden></p>
+
+  <dialog id="ask" aria-labelledby="ask-text">
+    <form method="dialog">
+      <p id="ask-text"></p>
+      <div class="row end">
+        <button>Cancel</button>
+        <button id="ask-yes" class="primary" value="yes"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

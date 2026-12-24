@@ -119,6 +119,14 @@ func (s *Store) Download(ctx context.Context, name, dir string, progress func(re
 	return f.Name(), nil
 }
 
+func (s *Store) Delete(ctx context.Context, name string) error {
+	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: &s.bucket,
+		Key:    aws.String(filePrefix + name),
+	})
+	return err
+}
+
 // createUnique creates name in dir, adding a number if it is already taken.
 func createUnique(dir, name string) (*os.File, error) {
 	ext := filepath.Ext(name)

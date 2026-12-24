@@ -24,14 +24,19 @@ type App struct {
 	store     *store.Store
 	bucket    string
 	transfers []*Transfer
+	lastID    int
 }
 
 // Transfer is a file being uploaded or downloaded.
 type Transfer struct {
+	ID     int    `json:"id"`
 	Name   string `json:"name"`
 	Upload bool   `json:"upload"`
 	Done   int64  `json:"done"`
 	Size   int64  `json:"size"`
+
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 var (
@@ -255,17 +260,19 @@ func (a *App) upload(paths []string) {
 		}
 		a.start(queue...)
 		for i, path := range paths {
-			err := s.Upload(a.ctx, path, a.progress(queue[i]))
-			a.finish(queue[i])
-			if err != nil {
-				a.app.Event.Emit("error", "couldn't send "+queue[i].Name+": "+store.Message(err))
+			t := queue[i]
+			err := s.Upload(t.ctx, path, a.progress(t))
+			if err != nil && t.ctx.Err() == nil {
+				a.app.Event.Emit("error", "couldn't send "+t.Name+": "+store.Message(err))
 			}
+			a.Cancel(t.ID)
 			a.app.Event.Emit("files")
 		}
 	})
 }
 
-// Download saves a file to the Downloads folder and returns its path.
+// Download saves a file to the Downloads folder and returns its path, which is
+// empty if the download was cancelled.
 func (a *App) Download(name string, size int64) (string, error) {
 	a.work.Add(1)
 	defer a.work.Done()
@@ -275,9 +282,20 @@ func (a *App) Download(name string, size int64) (string, error) {
 	}
 	t := &Transfer{Name: name, Size: size}
 	a.start(t)
-	defer a.finish(t)
-	path, err := s.Download(a.ctx, name, application.Path(application.PathDownload), a.progress(t))
+	defer a.Cancel(t.ID)
+	path, err := s.Download(t.ctx, name, application.Path(application.PathDownload), a.progress(t))
+	if err != nil && t.ctx.Err() != nil {
+		return "", nil
+	}
 	return path, short(err)
+}
+
+func (a *App) Delete(name string) error {
+	s, err := a.connect()
+	if err != nil {
+		return err
+	}
+	return short(s.Delete(a.ctx, name))
 }
 
 func (a *App) ShowInFolder(path string) error {
@@ -294,16 +312,28 @@ func (a *App) Transfers() []Transfer {
 	return list
 }
 
-func (a *App) start(t ...*Transfer) {
+func (a *App) start(transfers ...*Transfer) {
 	a.mu.Lock()
-	a.transfers = append(a.transfers, t...)
+	for _, t := range transfers {
+		a.lastID++
+		t.ID = a.lastID
+		t.ctx, t.cancel = context.WithCancel(a.ctx)
+	}
+	a.transfers = append(a.transfers, transfers...)
 	a.mu.Unlock()
 	a.app.Event.Emit("transfers", a.Transfers())
 }
 
-func (a *App) finish(t *Transfer) {
+// Cancel removes a transfer from the list, stopping it if it is still running.
+func (a *App) Cancel(id int) {
 	a.mu.Lock()
-	a.transfers = slices.DeleteFunc(a.transfers, func(other *Transfer) bool { return other == t })
+	a.transfers = slices.DeleteFunc(a.transfers, func(t *Transfer) bool {
+		if t.ID != id {
+			return false
+		}
+		t.cancel()
+		return true
+	})
 	a.mu.Unlock()
 	a.app.Event.Emit("transfers", a.Transfers())
 }

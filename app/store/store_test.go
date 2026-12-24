@@ -115,6 +115,9 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		xml.NewEncoder(w).Encode(list)
 	case r.Method == "PUT":
 		f.objects[bucket+"/"+key] = object{string(body), time.Now()}
+	case r.Method == "DELETE":
+		delete(f.objects, bucket+"/"+key)
+		w.WriteHeader(204)
 	default:
 		o, ok := f.objects[bucket+"/"+key]
 		if !ok {
@@ -246,5 +249,17 @@ func TestClip(t *testing.T) {
 	}
 	if got, err := s.Clip(t.Context()); err != nil || got != want {
 		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func TestDelete(t *testing.T) {
+	f := startS3(t)
+	f.objects["drop-test/files/a.txt"] = object{"a", time.Now()}
+	f.objects["drop-test/files/b.txt"] = object{"b", time.Now()}
+	if err := open(t).Delete(t.Context(), "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.objects["drop-test/files/b.txt"]; !ok || len(f.objects) != 1 {
+		t.Errorf("left %v", f.objects)
 	}
 }

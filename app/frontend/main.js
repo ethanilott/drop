@@ -4,6 +4,8 @@ import * as App from './bindings/github.com/ethanilott/drop/app/app.js';
 const KEY_HELP = 'https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html';
 const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>';
 const FOLDER_ICON = '<svg viewBox="0 0 24 24"><path d="M3 18V6h6l2 2.5h10V18z"/></svg>';
+const DELETE_ICON = '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4h5v3M6.5 7l1 13h9l1-13"/></svg>';
+const CANCEL_ICON = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 const $ = (id) => document.getElementById(id);
 const screens = ['files', 'login', 'bucket', 'settings'];
@@ -11,7 +13,8 @@ const screens = ['files', 'login', 'bucket', 'settings'];
 let files = [];
 let transfers = [];
 let refreshError = '';
-const saved = new Map(); // file name and date -> path of its download
+const saved = new Map(); // file key -> path of its download
+let rows = new Map(); // row key -> element
 
 function show(screen) {
   for (const id of screens) $(id).hidden = id !== screen;
@@ -38,6 +41,17 @@ async function run(button, action) {
   }
 }
 
+async function ask(question, action) {
+  const dialog = $('ask');
+  if (dialog.open) return false;
+  $('ask-text').textContent = question;
+  $('ask-yes').textContent = action;
+  dialog.returnValue = '';
+  dialog.showModal();
+  await new Promise((resolve) => { dialog.onclose = resolve; });
+  return dialog.returnValue === 'yes';
+}
+
 function size(bytes) {
   const units = ['B', 'KB', 'MB', 'GB'];
   let i = 0;
@@ -57,52 +71,85 @@ function age(date) {
   return relative.format(-Math.round(minutes / 60 / 24), 'day');
 }
 
-function row(name, detail, transfer) {
+function row(name, detail, ...buttons) {
   const li = document.createElement('li');
   const text = document.createElement('div');
   text.className = 'grow';
   const title = document.createElement('div');
   title.className = 'name';
   title.textContent = title.title = name;
-  text.append(title);
-  if (transfer) {
-    const bar = document.createElement('progress');
-    bar.max = transfer.size || 1;
-    bar.value = transfer.done;
-    text.append(bar);
-  } else {
-    const small = document.createElement('small');
-    small.textContent = detail;
-    text.append(small);
-  }
-  li.append(text);
+  text.append(title, detail);
+  li.append(text, ...buttons);
   return li;
 }
 
-function fileRow(file) {
-  const transfer = transfers.find((t) => !t.upload && t.name === file.name);
-  const li = row(file.name, `${size(file.size)} · ${age(file.modified)}`, transfer);
-  if (transfer) return li;
-
-  const key = file.name + file.modified;
+function iconButton(icon, label, name, action) {
   const button = document.createElement('button');
   button.className = 'icon';
-  button.innerHTML = saved.has(key) ? FOLDER_ICON : DOWNLOAD_ICON;
-  button.title = saved.has(key) ? 'Show in folder' : 'Download';
-  button.setAttribute('aria-label', `${button.title}: ${file.name}`);
-  button.onclick = () => run(button, async () => {
-    if (saved.has(key)) return App.ShowInFolder(saved.get(key));
-    saved.set(key, await App.Download(file.name, file.size));
-    render();
+  button.innerHTML = icon;
+  button.title = label;
+  button.setAttribute('aria-label', `${label}: ${name}`);
+  button.onclick = () => action(button);
+  return button;
+}
+
+function transferRow({ id, name, size }) {
+  const bar = document.createElement('progress');
+  bar.max = size || 1;
+  bar.value = 0;
+  return row(name, bar, iconButton(CANCEL_ICON, 'Cancel', name, () => App.Cancel(id)));
+}
+
+const fileKey = (file) => `${file.name} ${file.size} ${file.modified}`;
+
+function fileRow(file) {
+  const { name } = file;
+  const path = saved.get(fileKey(file));
+  const get = path
+    ? iconButton(FOLDER_ICON, 'Show in folder', name, (button) => run(button, () => App.ShowInFolder(path)))
+    : iconButton(DOWNLOAD_ICON, 'Download', name, (button) => run(button, async () => {
+      const path = await App.Download(name, file.size);
+      if (path) saved.set(fileKey(file), path);
+      render();
+    }));
+  const remove = iconButton(DELETE_ICON, 'Delete', name, async (button) => {
+    if (!await ask(`Delete ${name}?`, 'Delete')) return;
+    if (await run(button, () => App.Delete(name))) await refresh();
   });
-  li.append(button);
-  return li;
+  return row(name, document.createElement('small'), get, remove);
 }
 
 function render() {
-  const uploads = transfers.filter((t) => t.upload);
-  $('list').replaceChildren(...uploads.map((t) => row(t.name, '', t)), ...files.map(fileRow));
-  $('empty').hidden = uploads.length + files.length > 0;
+  const search = $('search').value.trim().toLowerCase();
+  const next = new Map();
+  const add = (key, make) => next.set(key, rows.get(key) ?? make()).get(key);
+  const addTransfer = (t) => { add(`transfer ${t.id}`, () => transferRow(t)).querySelector('progress').value = t.done; };
+
+  for (const t of transfers) if (t.upload) addTransfer(t);
+  for (const file of files) {
+    if (!file.name.toLowerCase().includes(search)) continue;
+    const download = transfers.find((t) => !t.upload && t.name === file.name);
+    if (download) {
+      addTransfer(download);
+      continue;
+    }
+    const key = fileKey(file);
+    const li = add(`${key} ${saved.get(key)}`, () => fileRow(file));
+    li.querySelector('small').textContent = `${size(file.size)} · ${age(file.modified)}`;
+  }
+
+  if ([...next.keys()].join('\n') !== [...rows.keys()].join('\n')) {
+    // Replacing the rows drops keyboard focus, so put it back.
+    const focused = document.activeElement;
+    $('list').replaceChildren(...next.values());
+    focused.focus({ preventScroll: true });
+  }
+  rows = next;
+
+  $('empty').hidden = next.size > 0;
+  $('empty').textContent = files.length ? 'No matching files.' : 'Drop files here to send them.';
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  $('summary').textContent = files.length ? `${files.length} ${files.length === 1 ? 'file' : 'files'}, ${size(total)}` : '';
 }
 
 async function refresh() {
@@ -170,6 +217,7 @@ async function clip(button, action, done) {
 
 $('send-clip').onclick = (e) => clip(e.currentTarget, App.SendClipboard, 'Sent');
 $('get-clip').onclick = (e) => clip(e.currentTarget, App.GetClipboard, 'Copied');
+$('search').oninput = render;
 $('add').onclick = (e) => run(e.currentTarget, App.AddFiles);
 
 $('open-settings').onclick = (e) => run(e.currentTarget, async () => {
