@@ -6,6 +6,8 @@ RequestExecutionLevel user
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Drop"
 !define NOTIFY_KEY "Software\Classes\AppUserModelId\Drop"
+!define CLSID_KEY "Software\Classes\CLSID"
+!define TOAST_ID "{0F82E845-CB89-4039-BDBF-67CA33254C76}"
 !define WEBVIEW_KEY "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "Drop"
@@ -66,11 +68,16 @@ Section "Uninstall"
   RMDir /r "$APPDATA\drop"
   RMDir /r "$APPDATA\drop.exe" ; WebView2 data
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "drop"
-  ; Left by notifications. An empty $0 would delete every CLSID.
+  ; Left by notifications. 32-bit programs like this one see a different CLSID key by default.
+  SetRegView 64
   ReadRegStr $0 HKCU "${NOTIFY_KEY}" "CustomActivator"
-  ${If} $0 != ""
-    DeleteRegKey HKCU "Software\Classes\CLSID\$0"
+  ${If} $0 != "" ; or this would delete every CLSID
+    DeleteRegKey HKCU "${CLSID_KEY}\$0"
     Delete "$TEMP\Drop$0.png"
+  ${EndIf}
+  ReadRegStr $0 HKCU "${CLSID_KEY}\${TOAST_ID}\LocalServer32" ""
+  ${If} $0 == "$INSTDIR\drop.exe" ; other apps can use this ID too
+    DeleteRegKey HKCU "${CLSID_KEY}\${TOAST_ID}"
   ${EndIf}
   DeleteRegKey HKCU "${NOTIFY_KEY}"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
