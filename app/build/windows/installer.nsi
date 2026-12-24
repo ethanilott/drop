@@ -5,6 +5,7 @@ RequestExecutionLevel user
 !include "MUI2.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Drop"
+!define NOTIFY_KEY "Software\Classes\AppUserModelId\Drop"
 !define WEBVIEW_KEY "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 Name "Drop"
@@ -65,5 +66,12 @@ Section "Uninstall"
   RMDir /r "$APPDATA\drop"
   RMDir /r "$APPDATA\drop.exe" ; WebView2 data
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "drop"
+  ; Left by notifications. An empty $0 would delete every CLSID.
+  ReadRegStr $0 HKCU "${NOTIFY_KEY}" "CustomActivator"
+  ${If} $0 != ""
+    DeleteRegKey HKCU "Software\Classes\CLSID\$0"
+    Delete "$TEMP\Drop$0.png"
+  ${EndIf}
+  DeleteRegKey HKCU "${NOTIFY_KEY}"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd

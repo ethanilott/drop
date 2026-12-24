@@ -202,6 +202,11 @@ async function send(paths) {
   await App.Upload(paths);
 }
 
+async function showTrayError() {
+  const message = await App.TrayError();
+  if (message) showError(message);
+}
+
 async function start() {
   try {
     const screen = await App.Screen();
@@ -333,3 +338,5 @@ setInterval(refresh, 10000);
 
 transfers = await App.Transfers();
 await start();
+Events.On('tray-error', showTrayError);
+await showTrayError();

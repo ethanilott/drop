@@ -58,8 +58,8 @@ func main() {
 	menu := app.NewMenu()
 	menu.Add("Open").OnClick(func(*application.Context) { drop.openWindow() })
 	menu.AddSeparator()
-	menu.Add("Send clipboard").OnClick(func(*application.Context) { drop.fromTray(drop.SendClipboard) })
-	menu.Add("Get clipboard").OnClick(func(*application.Context) { drop.fromTray(drop.GetClipboard) })
+	menu.Add("Send clipboard").OnClick(func(*application.Context) { drop.fromTray(drop.SendClipboard, "Clipboard sent") })
+	menu.Add("Get clipboard").OnClick(func(*application.Context) { drop.fromTray(drop.GetClipboard, "Clipboard copied") })
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { app.Quit() })
 

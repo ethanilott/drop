@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,19 +14,22 @@ import (
 	"github.com/ethanilott/drop/app/store"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // App has the methods the window calls.
 type App struct {
-	app  *application.App
-	ctx  context.Context
-	work sync.WaitGroup
+	app      *application.App
+	ctx      context.Context
+	work     sync.WaitGroup
+	notifier *notifications.NotificationService // nil if the system has none
 
 	mu        sync.Mutex
 	store     *store.Store
 	bucket    string
 	transfers []*Transfer
 	lastID    int
+	trayError string
 }
 
 // Transfer is a file being uploaded or downloaded.
@@ -42,8 +46,16 @@ type Transfer struct {
 
 var errNoLogin = errors.New("not connected to AWS")
 
-func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
 	a.ctx = ctx
+	// Not registered as a service of its own, because failing to start would
+	// then stop the whole app.
+	notifier := notifications.New()
+	if err := notifier.ServiceStartup(ctx, options); err != nil {
+		log.Print(err)
+		return nil
+	}
+	a.notifier = notifier
 	return nil
 }
 
@@ -80,13 +92,42 @@ func (a *App) openWindow() {
 	})
 }
 
-// fromTray runs a tray action and opens the window if it fails, since that is
-// where setup and errors are shown.
-func (a *App) fromTray(action func() error) {
+// fromTray runs a tray action and says when it is done. If it fails it opens the
+// window, since that is where setup and errors are shown.
+func (a *App) fromTray(action func() error, done string) {
 	if err := action(); err != nil {
+		a.mu.Lock()
+		a.trayError = err.Error()
+		a.mu.Unlock()
 		a.openWindow()
-		a.app.Event.Emit("error", err.Error())
+		a.app.Event.Emit("tray-error")
+		return
 	}
+	if a.notifier == nil {
+		return
+	}
+	// macOS asks the user the first time.
+	if ok, err := a.notifier.RequestNotificationAuthorization(); err != nil || !ok {
+		return
+	}
+	err := a.notifier.SendNotification(notifications.NotificationOptions{
+		ID:    "clipboard",
+		Title: done,
+		Sound: &notifications.NotificationSound{Silent: true},
+	})
+	if err != nil {
+		log.Print(err)
+	}
+}
+
+// TrayError returns the last tray error once. The window asks for it because it
+// may have just been opened, too late to be sent it.
+func (a *App) TrayError() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	err := a.trayError
+	a.trayError = ""
+	return err
 }
 
 func (a *App) connect() (*store.Store, error) {
