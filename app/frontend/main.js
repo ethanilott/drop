@@ -180,15 +180,23 @@ async function loadKeep() {
   setKeep(ok ? days : null, 'Set in AWS');
 }
 
+// Shows an error that goes away once the files load again.
+function showRefreshError(err) {
+  showError(err.message);
+  refreshError = $('error').textContent;
+}
+
 async function refresh() {
   if ($('files').hidden) return;
   try {
     files = await App.Files();
     render();
-    if ($('error').textContent === refreshError) showError('');
+    if (refreshError && $('error').textContent === refreshError) {
+      showError('');
+      await loadKeep();
+    }
   } catch (err) {
-    showError(err.message);
-    refreshError = $('error').textContent;
+    showRefreshError(err);
   }
 }
 
@@ -215,7 +223,7 @@ async function start() {
     if (screen === 'files') await Promise.all([refresh(), loadKeep()]);
   } catch (err) {
     show('files');
-    showError(err.message);
+    showRefreshError(err);
   }
 }
 
