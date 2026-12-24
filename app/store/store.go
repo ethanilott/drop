@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -170,6 +171,10 @@ func Message(err error) string {
 			return api.ErrorMessage()
 		}
 		return api.ErrorCode()
+	}
+	// Checked before net.Error, which also matches the system error inside these.
+	if file, ok := errors.AsType[*fs.PathError](err); ok {
+		return file.Err.Error()
 	}
 	if _, ok := errors.AsType[net.Error](err); ok {
 		return "can't reach AWS, check your connection"

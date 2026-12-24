@@ -263,3 +263,18 @@ func TestDelete(t *testing.T) {
 		t.Errorf("left %v", f.objects)
 	}
 }
+
+func TestMessage(t *testing.T) {
+	startS3(t)
+	offline := "can't reach AWS, check your connection"
+	err := open(t).Upload(t.Context(), filepath.Join(t.TempDir(), "missing.txt"), ignore)
+	if got := Message(err); err == nil || got == offline {
+		t.Errorf("missing file reported as %q", got)
+	}
+
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	if _, err := open(t).Files(t.Context()); Message(err) != offline {
+		t.Errorf("no connection reported as %q", Message(err))
+	}
+}
