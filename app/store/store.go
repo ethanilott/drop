@@ -96,6 +96,9 @@ func (s *Store) Upload(ctx context.Context, path string, progress func(sent int6
 
 func (s *Store) uploadParts(ctx context.Context, f *os.File, progress func(sent int64)) error {
 	client := transfermanager.New(s.client, func(o *transfermanager.Options) {
+		// Progress only moves when a part is done, so send few and small ones.
+		o.PartSizeBytes = 5 << 20
+		o.Concurrency = 3
 		// Without this, the parts of a cancelled upload are left in the bucket.
 		o.FailTimeout = 10 * time.Second
 		o.ObjectProgressListeners.Register(partProgress(progress))
