@@ -103,12 +103,14 @@ input:not([type=checkbox]) { user-select: text; cursor: text; }
 input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 a { color: inherit; }
 
-#buckets:empty { display: none; }
-#buckets { display: flex; flex-direction: column; gap: 6px; }
-#buckets button { width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.choices:empty { display: none; }
+.choices { display: flex; flex-direction: column; gap: 6px; }
+.choices button { width: 100%; display: flex; align-items: baseline; gap: 8px; text-align: left; }
+.choices .name { white-space: normal; overflow-wrap: anywhere; } /* names may only differ at the end */
 
 .setting { padding: 10px 0; border-bottom: 1px solid var(--line); }
-#bucket-name, #download-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.setting:first-child { padding-top: 0; }
+.account, #bucket-name, #download-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 
 dialog {
   width: min(320px, calc(100vw - 32px));
@@ -127,4 +129,6 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
   border-top: 1px solid var(--line);
   color: var(--error);
   overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
 }

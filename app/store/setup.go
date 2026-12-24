@@ -10,17 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 )
 
@@ -34,9 +30,59 @@ var ErrNoBucket = errors.New("no bucket chosen")
 
 // Config is what the app remembers on this computer.
 type Config struct {
+	Account   string `json:"account,omitempty"` // AWS profile, empty for the default login
 	Bucket    string `json:"bucket,omitempty"`
 	Region    string `json:"region,omitempty"`
 	Downloads string `json:"downloads,omitempty"` // empty for the usual Downloads folder
+
+	// The buckets last used with other accounts, to go back to when switching.
+	Others map[string]Place `json:"others,omitempty"`
+}
+
+// Place is a bucket and its region.
+type Place struct {
+	Bucket string `json:"bucket"`
+	Region string `json:"region,omitempty"`
+}
+
+// AccountName returns the account in use, as named by Accounts.
+func (c Config) AccountName() string {
+	if c.Account != "" {
+		return c.Account
+	}
+	env, _ := config.NewEnvConfig()
+	if env.Credentials.HasKeys() {
+		return envAccount
+	}
+	return cmp.Or(env.SharedConfigProfile, "default")
+}
+
+// bucket falls back to DROP_BUCKET, but only for the default login, since a
+// bucket belongs to one account.
+func (c Config) bucket() string {
+	if c.Bucket == "" && c.Account == "" {
+		return os.Getenv("DROP_BUCKET")
+	}
+	return c.Bucket
+}
+
+// SwitchAccount changes the account and goes back to the bucket last used with it.
+func (c *Config) SwitchAccount(name string) {
+	current := c.AccountName()
+	if name == current {
+		return
+	}
+	if c.Others == nil {
+		c.Others = map[string]Place{}
+	}
+	if bucket := c.bucket(); bucket != "" {
+		c.Others[current] = Place{bucket, c.Region}
+	}
+	c.Account, c.Bucket, c.Region = name, c.Others[name].Bucket, c.Others[name].Region
+	if name == envAccount {
+		c.Account = ""
+	}
+	delete(c.Others, name)
 }
 
 func configPath() (string, error) {
@@ -75,24 +121,13 @@ func (c Config) Save() error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-func loadAWS(ctx context.Context, region string) (aws.Config, error) {
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion(region),
-		// Without this, a computer with no AWS login waits on the EC2 metadata service.
-		config.WithEC2IMDSClientEnableState(imds.ClientDisabled),
-	)
-	cfg.Region = cmp.Or(cfg.Region, defaultRegion)
-	return cfg, err
-}
-
-// Open connects to the bucket in c, or in DROP_BUCKET if c has none, looking up
-// its region if c doesn't have one.
+// Open connects to the bucket in c, looking up its region if c doesn't have one.
 func Open(ctx context.Context, c Config) (*Store, Config, error) {
-	c.Bucket = cmp.Or(c.Bucket, os.Getenv("DROP_BUCKET"))
+	c.Bucket = c.bucket()
 	if c.Bucket == "" {
 		return nil, c, ErrNoBucket
 	}
-	cfg, err := loadAWS(ctx, c.Region)
+	cfg, err := loadAWS(ctx, c.Account, c.Region)
 	if err != nil {
 		return nil, c, err
 	}
@@ -123,8 +158,8 @@ func bucketRegion(ctx context.Context, client *s3.Client, bucket string) (string
 }
 
 // Buckets lists the names of buckets made for Drop in this AWS account.
-func Buckets(ctx context.Context) ([]string, error) {
-	cfg, err := loadAWS(ctx, "")
+func Buckets(ctx context.Context, account string) ([]string, error) {
+	cfg, err := loadAWS(ctx, account, "")
 	if err != nil {
 		return nil, err
 	}
@@ -141,21 +176,21 @@ func Buckets(ctx context.Context) ([]string, error) {
 
 // CreateBucket makes a private bucket like the one in infra/stack.js. It picks a
 // random name if name is empty, and keeps files for the given days as in KeepDays.
-func CreateBucket(ctx context.Context, name, region string, days int32) (Config, error) {
-	c := Config{Bucket: bucketPrefix + cmp.Or(name, strings.ToLower(rand.Text())), Region: region}
-	cfg, err := loadAWS(ctx, region)
+func CreateBucket(ctx context.Context, account, name, region string, days int32) (string, error) {
+	bucket := bucketPrefix + cmp.Or(name, strings.ToLower(rand.Text()))
+	cfg, err := loadAWS(ctx, account, region)
 	if err != nil {
-		return c, err
+		return bucket, err
 	}
 	client := s3.NewFromConfig(cfg)
 
 	// In us-east-1, creating a bucket you already own succeeds, and the settings
 	// below would then replace the ones it has.
-	if _, err := bucketRegion(ctx, client, c.Bucket); err == nil {
-		return c, fmt.Errorf("the name %s is already taken", c.Bucket)
+	if _, err := bucketRegion(ctx, client, bucket); err == nil {
+		return bucket, fmt.Errorf("the name %s is already taken", bucket)
 	}
 
-	in := &s3.CreateBucketInput{Bucket: &c.Bucket}
+	in := &s3.CreateBucketInput{Bucket: &bucket}
 	// us-east-1 is the default and S3 rejects it as an explicit location.
 	if region != defaultRegion {
 		in.CreateBucketConfiguration = &types.CreateBucketConfiguration{
@@ -163,13 +198,13 @@ func CreateBucket(ctx context.Context, name, region string, days int32) (Config,
 		}
 	}
 	if _, err := client.CreateBucket(ctx, in); err != nil {
-		return c, err
+		return bucket, err
 	}
-	if err := secureBucket(ctx, client, c.Bucket, days); err != nil {
-		client.DeleteBucket(context.WithoutCancel(ctx), &s3.DeleteBucketInput{Bucket: &c.Bucket})
-		return c, err
+	if err := secureBucket(ctx, client, bucket, days); err != nil {
+		client.DeleteBucket(context.WithoutCancel(ctx), &s3.DeleteBucketInput{Bucket: &bucket})
+		return bucket, err
 	}
-	return c, nil
+	return bucket, nil
 }
 
 func secureBucket(ctx context.Context, client *s3.Client, bucket string, days int32) error {
@@ -301,65 +336,4 @@ func (s *Store) SetKeepDays(ctx context.Context, days int32) error {
 		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: keepRules(days)},
 	})
 	return err
-}
-
-// LoggedIn reports whether this computer has an AWS login. It returns an error
-// if there is one but it can't be used, such as an expired SSO session.
-func LoggedIn(ctx context.Context) (bool, error) {
-	cfg, err := loadAWS(ctx, "")
-	if err != nil {
-		return false, err
-	}
-	_, err = cfg.Credentials.Retrieve(ctx)
-	if err == nil {
-		return true, nil
-	}
-
-	for _, source := range cfg.ConfigSources {
-		p, ok := source.(config.SharedConfig)
-		if ok && (p.Credentials.HasKeys() || p.CredentialProcess != "" || p.SSOSessionName != "" ||
-			p.SSOStartURL != "" || p.RoleARN != "" || p.LoginSession != "") {
-			return false, err
-		}
-	}
-	return false, nil
-}
-
-var defaultSection = regexp.MustCompile(`(?m)^\s*\[\s*default\s*\]`)
-
-// SaveLogin checks an access key with AWS and saves it as the default login.
-func SaveLogin(ctx context.Context, id, secret string) error {
-	id, secret = strings.TrimSpace(id), strings.TrimSpace(secret)
-	if id == "" || secret == "" {
-		return errors.New("enter both the access key ID and the secret access key")
-	}
-	cfg, err := loadAWS(ctx, "")
-	if err != nil {
-		return err
-	}
-	cfg.Credentials = credentials.NewStaticCredentialsProvider(id, secret, "")
-	if _, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, nil); err != nil {
-		return err
-	}
-
-	path := cmp.Or(os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), config.DefaultSharedCredentialsFilename())
-	existing, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if defaultSection.Match(existing) {
-		return fmt.Errorf("%s already has a default login", path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		fmt.Fprintln(f)
-	}
-	_, err = fmt.Fprintf(f, "[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", id, secret)
-	return errors.Join(err, f.Close())
 }

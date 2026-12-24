@@ -1,20 +1,19 @@
 package store
 
 import (
-	"os"
-	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
 func TestCreateBucket(t *testing.T) {
 	f := startS3(t)
-	c, err := CreateBucket(t.Context(), "", "eu-west-1", 30)
+	bucket, err := CreateBucket(t.Context(), "", "", "eu-west-1", 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(c.Bucket, "drop-") || !f.buckets[c.Bucket] {
-		t.Errorf("bucket %q was not created", c.Bucket)
+	if !strings.HasPrefix(bucket, "drop-") || !f.buckets[bucket] {
+		t.Errorf("bucket %q was not created", bucket)
 	}
 	for setting, want := range map[string]string{
 		"create":            "<LocationConstraint>eu-west-1</LocationConstraint>",
@@ -34,7 +33,7 @@ func TestCreateBucketCleansUpOnFailure(t *testing.T) {
 		t.Run(setting, func(t *testing.T) {
 			f := startS3(t)
 			f.fail = setting
-			if _, err := CreateBucket(t.Context(), "", "us-east-1", 7); err == nil {
+			if _, err := CreateBucket(t.Context(), "", "", "us-east-1", 7); err == nil {
 				t.Fatal("expected an error")
 			}
 			if len(f.buckets) != 1 {
@@ -46,15 +45,15 @@ func TestCreateBucketCleansUpOnFailure(t *testing.T) {
 
 func TestCreateBucketName(t *testing.T) {
 	f := startS3(t)
-	c, err := CreateBucket(t.Context(), "photos", "us-east-1", 0)
+	bucket, err := CreateBucket(t.Context(), "", "photos", "us-east-1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Bucket != "drop-photos" || !f.buckets["drop-photos"] {
-		t.Errorf("created %q", c.Bucket)
+	if bucket != "drop-photos" || !f.buckets["drop-photos"] {
+		t.Errorf("created %q", bucket)
 	}
 	rules := f.settings["lifecycle"]
-	if _, err := CreateBucket(t.Context(), "photos", "us-east-1", 7); err == nil {
+	if _, err := CreateBucket(t.Context(), "", "photos", "us-east-1", 7); err == nil {
 		t.Error("expected an error for a name that is taken")
 	}
 	if !f.buckets["drop-photos"] || f.settings["lifecycle"] != rules {
@@ -130,7 +129,7 @@ func TestKeepDaysNotAllowed(t *testing.T) {
 func TestBuckets(t *testing.T) {
 	f := startS3(t)
 	f.buckets["photos"] = true
-	got, err := Buckets(t.Context())
+	got, err := Buckets(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +154,14 @@ func TestOpenFindsRegion(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	startS3(t)
-	if c, err := LoadConfig(); err != nil || c != (Config{}) {
+	if c, err := LoadConfig(); err != nil || !reflect.DeepEqual(c, Config{}) {
 		t.Errorf("got %+v, %v", c, err)
 	}
-	want := Config{Bucket: "drop-saved", Region: "eu-west-1", Downloads: "folder"}
+	want := Config{Account: "work", Bucket: "drop-saved", Region: "eu-west-1", Downloads: "folder", Others: map[string]Place{"default": {"drop-home", "us-east-1"}}}
 	if err := want.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := LoadConfig(); err != nil || c != want {
+	if c, err := LoadConfig(); err != nil || !reflect.DeepEqual(c, want) {
 		t.Errorf("got %+v, %v", c, err)
 	}
 }
@@ -178,53 +177,5 @@ func TestOpenChoosesBucket(t *testing.T) {
 	}
 	if _, c, err := Open(t.Context(), Config{Bucket: "drop-saved", Region: "us-east-1"}); err != nil || c.Bucket != "drop-saved" {
 		t.Errorf("got %+v, %v", c, err)
-	}
-}
-
-func TestLogin(t *testing.T) {
-	f := startS3(t)
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-	path := os.Getenv("AWS_SHARED_CREDENTIALS_FILE")
-	os.MkdirAll(filepath.Dir(path), 0o700)
-	os.WriteFile(path, []byte("[work]\naws_access_key_id = W\naws_secret_access_key = W"), 0o600)
-
-	if ok, err := LoggedIn(t.Context()); ok || err != nil {
-		t.Fatalf("logged in = %v, %v before saving", ok, err)
-	}
-
-	f.badLogin = true
-	if err := SaveLogin(t.Context(), "A", "B"); err == nil {
-		t.Fatal("saved a key AWS rejected")
-	}
-	f.badLogin = false
-	if err := SaveLogin(t.Context(), " A ", "B\n"); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := LoggedIn(t.Context()); !ok || err != nil {
-		t.Fatalf("logged in = %v, %v after saving", ok, err)
-	}
-
-	before, _ := os.ReadFile(path)
-	if !strings.HasPrefix(string(before), "[work]\n") {
-		t.Errorf("existing profile was changed:\n%s", before)
-	}
-	if err := SaveLogin(t.Context(), "C", "D"); err == nil {
-		t.Error("replaced an existing default login")
-	}
-	if after, _ := os.ReadFile(path); string(after) != string(before) {
-		t.Errorf("credentials changed:\n%s", after)
-	}
-}
-
-func TestLoggedInReportsBrokenLogin(t *testing.T) {
-	startS3(t)
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-	path := os.Getenv("AWS_CONFIG_FILE")
-	os.MkdirAll(filepath.Dir(path), 0o700)
-	os.WriteFile(path, []byte("[default]\nsso_start_url = https://example.com\nsso_region = us-east-1\nsso_account_id = 1\nsso_role_name = r\n"), 0o600)
-	if ok, err := LoggedIn(t.Context()); ok || err == nil {
-		t.Errorf("logged in = %v, %v, want an error", ok, err)
 	}
 }

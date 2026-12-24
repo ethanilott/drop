@@ -31,18 +31,33 @@
   <main id="login" hidden>
     <h1>Connect to AWS</h1>
     <form id="login-form">
+      <label id="login-name">Name (optional) <input name="name" autocomplete="off" spellcheck="false" pattern="[\w.@+\-]+" title="Use letters, numbers and . _ - + @"></label>
       <label>Access key ID <input name="id" autocomplete="off" spellcheck="false" required></label>
       <label>Secret access key <input name="secret" type="password" autocomplete="off" required></label>
       <div class="row">
-        <a id="key-help" href="#">Get an access key</a>
+        <a id="key-help" class="grow" href="#">Get an access key</a>
+        <button type="button" id="login-back">Back</button>
         <button class="primary">Connect</button>
       </div>
     </form>
   </main>
 
+  <main id="accounts" hidden>
+    <h1>AWS account</h1>
+    <ul id="account-list" class="choices"></ul>
+    <div class="row end">
+      <button id="accounts-back">Back</button>
+      <button id="add-account">Add access key</button>
+    </div>
+  </main>
+
   <main id="bucket" hidden>
+    <div class="row setting">
+      <span class="grow">AWS account<small class="account"></small></span>
+      <button class="change-account">Change</button>
+    </div>
     <h1 id="bucket-title"></h1>
-    <ul id="buckets"></ul>
+    <ul id="buckets" class="choices"></ul>
     <form id="name-form" hidden>
       <label>Bucket name
         <span class="row"><input name="name" class="grow" autocomplete="off" spellcheck="false" required><button>Use</button></span>
@@ -84,6 +99,10 @@
 
   <main id="settings" hidden>
     <h1>Settings</h1>
+    <div class="row setting">
+      <span class="grow">AWS account<small class="account"></small></span>
+      <button class="change-account">Change</button>
+    </div>
     <div class="row setting">
       <span class="grow">Bucket<small id="bucket-name"></small></span>
       <button id="change-bucket">Change</button>

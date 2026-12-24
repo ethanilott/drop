@@ -191,20 +191,31 @@ func (s *Store) Clip(ctx context.Context) (string, error) {
 
 // Message turns an error into something short enough to show in the app.
 func Message(err error) string {
+	if login, ok := errors.AsType[loginError](err); ok {
+		return login.Error()
+	}
 	if api, ok := errors.AsType[smithy.APIError](err); ok {
 		if api.ErrorMessage() != "" {
 			return api.ErrorMessage()
 		}
 		return api.ErrorCode()
 	}
-	// Checked before net.Error, which also matches the system error inside these.
 	if file, ok := errors.AsType[*fs.PathError](err); ok {
 		return file.Err.Error()
 	}
-	if _, ok := errors.AsType[net.Error](err); ok {
+	if offline(err) {
 		return "can't reach AWS, check your connection"
 	}
 	return err.Error()
+}
+
+func offline(err error) bool {
+	// Errors from files also match net.Error, through the system error inside them.
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		return false
+	}
+	_, ok := errors.AsType[net.Error](err)
+	return ok
 }
 
 type progressReader struct {
