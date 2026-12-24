@@ -10,8 +10,9 @@ const CANCEL_ICON = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></
 const KEEP_DAYS = [1, 7, 30, 90, 365, 0]; // 0 is forever
 
 const $ = (id) => document.getElementById(id);
-const screens = ['files', 'login', 'bucket', 'settings'];
+const screens = ['files', 'login', 'accounts', 'bucket', 'settings'];
 
+let accounts = [];
 let files = [];
 let transfers = [];
 let keepDays = null; // null if Drop can't tell or change it
@@ -180,15 +181,23 @@ async function loadKeep() {
   setKeep(ok ? days : null, 'Set in AWS');
 }
 
+// Shows an error that goes away once the files load again.
+function showRefreshError(err) {
+  showError(err.message);
+  refreshError = $('error').textContent;
+}
+
 async function refresh() {
   if ($('files').hidden) return;
   try {
     files = await App.Files();
     render();
-    if ($('error').textContent === refreshError) showError('');
+    if (refreshError && $('error').textContent === refreshError) {
+      showError('');
+      await loadKeep();
+    }
   } catch (err) {
-    showError(err.message);
-    refreshError = $('error').textContent;
+    showRefreshError(err);
   }
 }
 
@@ -211,16 +220,59 @@ async function start() {
   try {
     const screen = await App.Screen();
     show(screen);
+    if (screen === 'login') openLogin();
+    if (screen === 'accounts') await openAccounts();
     if (screen === 'bucket') await openBuckets();
     if (screen === 'files') await Promise.all([refresh(), loadKeep()]);
   } catch (err) {
     show('files');
-    showError(err.message);
+    showRefreshError(err);
   }
+}
+
+// The first login on a computer is saved as the default one, without asking for a name.
+function openLogin(first = true) {
+  show('login');
+  $('login-name').hidden = $('login-back').hidden = first;
+  const { name } = $('login-form').elements;
+  name.value = first ? 'default' : '';
+  if (!first) name.focus();
+}
+
+async function showAccount() {
+  const [, current] = await App.Accounts();
+  for (const el of document.querySelectorAll('.account')) el.textContent = el.title = current;
+}
+
+async function openAccounts() {
+  const [names, current] = await App.Accounts();
+  accounts = names;
+  show('accounts');
+  $('accounts-back').hidden = !names.includes(current);
+  $('account-list').replaceChildren(...names.map((name) =>
+    choice(name, (button) => switchTo(button, () => App.UseAccount(name)), name === current && 'In use')));
+}
+
+function choice(name, onclick, note) {
+  const li = document.createElement('li');
+  const button = document.createElement('button');
+  const label = document.createElement('span');
+  label.className = 'grow name';
+  label.textContent = name;
+  button.append(label);
+  if (note) {
+    const small = document.createElement('small');
+    small.textContent = note;
+    button.append(small);
+  }
+  button.onclick = () => onclick(button);
+  li.append(button);
+  return li;
 }
 
 async function openBuckets() {
   const current = await App.Bucket();
+  await showAccount();
   show('bucket');
   $('bucket-back').hidden = !current;
   $('bucket-title').textContent = 'Choose a bucket';
@@ -233,14 +285,8 @@ async function openBuckets() {
     if (!names.length) $('bucket-title').textContent = 'Create a bucket';
     $('other-bucket').textContent = names.length ? 'Use another bucket' : 'Use an existing bucket';
     $('create-bucket').classList.toggle('primary', !names.length);
-    $('buckets').replaceChildren(...names.map((name) => {
-      const li = document.createElement('li');
-      const button = document.createElement('button');
-      button.textContent = name;
-      button.onclick = () => useBucket(button, () => App.UseBucket(name));
-      li.append(button);
-      return li;
-    }));
+    $('buckets').replaceChildren(...names.map((name) =>
+      choice(name, (button) => switchTo(button, () => App.UseBucket(name)))));
   } catch (err) {
     // Some access keys can use a bucket but not list them.
     showNameForm();
@@ -253,7 +299,8 @@ function showNameForm() {
   $('name-form').hidden = false;
 }
 
-async function useBucket(button, action) {
+// Runs an action that changes the account or bucket, then shows what is in it.
+async function switchTo(button, action) {
   if (!await run(button, action)) return;
   files = [];
   await start();
@@ -276,6 +323,7 @@ $('search').oninput = render;
 $('add').onclick = (e) => run(e.currentTarget, async () => send(await App.ChooseFiles()));
 
 $('open-settings').onclick = (e) => run(e.currentTarget, async () => {
+  await showAccount();
   $('bucket-name').textContent = await App.Bucket();
   showFolder(await App.DownloadFolder());
   $('start-at-login').checked = await App.StartsAtLogin();
@@ -293,8 +341,11 @@ $('start-at-login').onchange = async (e) => {
   const box = e.currentTarget;
   if (!await run(box, () => App.SetStartAtLogin(box.checked))) box.checked = !box.checked;
 };
-$('settings-back').onclick = $('bucket-back').onclick = start;
+$('settings-back').onclick = $('bucket-back').onclick = $('accounts-back').onclick = start;
 $('change-bucket').onclick = openBuckets;
+for (const button of document.querySelectorAll('.change-account')) button.onclick = () => run(button, openAccounts);
+$('add-account').onclick = () => openLogin(false);
+$('login-back').onclick = openAccounts;
 $('change-folder').onclick = (e) => run(e.currentTarget, async () => showFolder(await App.ChooseDownloadFolder()));
 
 $('other-bucket').onclick = (e) => {
@@ -310,20 +361,23 @@ $('key-help').onclick = (e) => {
 $('login-form').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
-  const { id, secret } = form.elements;
-  if (!await run(e.submitter, () => App.Login(id.value, secret.value))) return;
-  form.reset();
-  await start();
+  const { name, id, secret } = form.elements;
+  const account = name.value || id.value.trim();
+  if (accounts.includes(account) && !await ask(`Replace the access key for ${account}?`, 'Replace')) return;
+  await switchTo(e.submitter, async () => {
+    await App.Login(account, id.value, secret.value);
+    form.reset();
+  });
 };
 $('name-form').onsubmit = (e) => {
   e.preventDefault();
   const { name } = e.currentTarget.elements;
-  useBucket(e.submitter, () => App.UseBucket(name.value.trim()));
+  switchTo(e.submitter, () => App.UseBucket(name.value.trim()));
 };
 $('create-form').onsubmit = (e) => {
   e.preventDefault();
   const { name, region, days } = e.currentTarget.elements;
-  useBucket(e.submitter, () => App.CreateBucket(name.value, region.value, Number(days.value)));
+  switchTo(e.submitter, () => App.CreateBucket(name.value, region.value, Number(days.value)));
 };
 
 Events.On('transfers', (e) => {

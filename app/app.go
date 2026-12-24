@@ -79,7 +79,7 @@ func (a *App) openWindow() {
 	}
 	w := a.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
-		Title:            "Drop",
+		Title:            a.title(),
 		Width:            420,
 		Height:           560,
 		MinWidth:         360,
@@ -92,9 +92,27 @@ func (a *App) openWindow() {
 	})
 }
 
-// fromTray runs a tray action and says when it is done. If it fails it opens the
-// window, since that is where setup and errors are shown.
-func (a *App) fromTray(action func() error, done string) {
+// namedAccount returns the account in use if it could be mixed up with others,
+// or an empty string.
+func (a *App) namedAccount() string {
+	names, current, err := a.Accounts()
+	if err != nil || len(names) < 2 {
+		return ""
+	}
+	return current
+}
+
+func (a *App) title() string {
+	if name := a.namedAccount(); name != "" {
+		return "Drop - " + name
+	}
+	return "Drop"
+}
+
+// fromTray runs a tray action and says when it is done, as in "Clipboard sent"
+// or "Clipboard sent to work". If it fails it opens the window, since that is
+// where setup and errors are shown.
+func (a *App) fromTray(action func() error, done, preposition string) {
 	if err := action(); err != nil {
 		a.mu.Lock()
 		a.trayError = err.Error()
@@ -105,6 +123,9 @@ func (a *App) fromTray(action func() error, done string) {
 	}
 	if a.notifier == nil {
 		return
+	}
+	if name := a.namedAccount(); name != "" {
+		done += " " + preposition + " " + name
 	}
 	// macOS asks the user the first time.
 	if ok, err := a.notifier.RequestNotificationAuthorization(); err != nil || !ok {
@@ -136,16 +157,16 @@ func (a *App) connect() (*store.Store, error) {
 	if a.store != nil {
 		return a.store, nil
 	}
-	ok, err := store.LoggedIn(a.ctx)
+	c, err := store.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	ok, err := store.LoggedIn(a.ctx, c.Account)
 	if err != nil {
 		return nil, short(err)
 	}
 	if !ok {
 		return nil, errNoLogin
-	}
-	c, err := store.LoadConfig()
-	if err != nil {
-		return nil, err
 	}
 	s, c, err := store.Open(a.ctx, c)
 	if err == store.ErrNoBucket {
@@ -165,11 +186,14 @@ func short(err error) error {
 	return errors.New(store.Message(err))
 }
 
-// Screen returns which screen to show: "login", "bucket" or "files".
+// Screen returns which screen to show: "login", "accounts", "bucket" or "files".
 func (a *App) Screen() (string, error) {
 	_, err := a.connect()
 	switch err {
 	case errNoLogin:
+		if names, err := store.Accounts(); err == nil && len(names) > 0 {
+			return "accounts", nil
+		}
 		return "login", nil
 	case store.ErrNoBucket:
 		return "bucket", nil
@@ -177,20 +201,64 @@ func (a *App) Screen() (string, error) {
 	return "files", err
 }
 
-func (a *App) Login(id, secret string) error {
-	return short(store.SaveLogin(a.ctx, id, secret))
+// Accounts returns the AWS logins on this computer and the one in use.
+func (a *App) Accounts() (names []string, current string, err error) {
+	c, err := store.LoadConfig()
+	if err != nil {
+		return nil, "", err
+	}
+	names, err = store.Accounts()
+	return names, c.AccountName(), err
+}
+
+func (a *App) UseAccount(name string) error {
+	c, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	c.SwitchAccount(name)
+	if err := store.CheckLogin(a.ctx, c.Account); err != nil {
+		return short(err)
+	}
+	if err := c.Save(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.store, a.bucket = nil, ""
+	a.mu.Unlock()
+	if w, ok := a.app.Window.GetByName("main"); ok {
+		w.SetTitle(a.title())
+	}
+	return nil
+}
+
+// Login saves an access key and switches to it.
+func (a *App) Login(name, id, secret string) error {
+	if err := store.SaveLogin(a.ctx, name, id, secret); err != nil {
+		return short(err)
+	}
+	return a.UseAccount(name)
 }
 
 func (a *App) Buckets() ([]string, error) {
-	names, err := store.Buckets(a.ctx)
+	c, err := store.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	names, err := store.Buckets(a.ctx, c.Account)
 	return names, short(err)
 }
 
 func (a *App) UseBucket(name string) error {
-	return a.use(store.Config{Bucket: name})
+	return a.use(name, "")
 }
 
-func (a *App) use(c store.Config) error {
+func (a *App) use(bucket, region string) error {
+	c, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	c.Bucket, c.Region = bucket, region
 	s, c, err := store.Open(a.ctx, c)
 	if err != nil {
 		return short(err)
@@ -198,12 +266,7 @@ func (a *App) use(c store.Config) error {
 	if _, err := s.Files(a.ctx); err != nil {
 		return short(err)
 	}
-	saved, err := store.LoadConfig()
-	if err != nil {
-		return err
-	}
-	saved.Bucket, saved.Region = c.Bucket, c.Region
-	if err := saved.Save(); err != nil {
+	if err := c.Save(); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -213,11 +276,15 @@ func (a *App) use(c store.Config) error {
 }
 
 func (a *App) CreateBucket(name, region string, days int32) error {
-	c, err := store.CreateBucket(a.ctx, name, region, days)
+	c, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	bucket, err := store.CreateBucket(a.ctx, c.Account, name, region, days)
 	if err != nil {
 		return short(err)
 	}
-	return a.use(c)
+	return a.use(bucket, region)
 }
 
 func (a *App) Bucket() string {

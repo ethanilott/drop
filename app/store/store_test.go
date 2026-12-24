@@ -40,6 +40,7 @@ func startS3(t *testing.T) *fakeS3 {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AppData", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("DROP_BUCKET", "")
@@ -49,6 +50,7 @@ func startS3(t *testing.T) *fakeS3 {
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(home, "aws", "config"))
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, "aws", "credentials"))
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	t.Setenv("AWS_ENDPOINT_URL_SSO", srv.URL) // the SDK ignores the one above for sign-in
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	return f
@@ -61,6 +63,8 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 
 	switch {
+	case r.URL.Path == "/federation/credentials": // browser sign-in
+		fmt.Fprintf(w, `{"roleCredentials":{"accessKeyId":"SSO","secretAccessKey":"S","sessionToken":"T","expiration":%d}}`, time.Now().Add(time.Hour).UnixMilli())
 	case bucket == "" && r.Method == "POST":
 		if f.badLogin {
 			w.WriteHeader(403)
