@@ -164,6 +164,16 @@ async function refresh() {
   }
 }
 
+async function send(paths) {
+  if (!paths?.length) return;
+  const existing = await App.Existing(paths);
+  if (existing.length) {
+    const what = existing.length === 1 ? existing[0] : `${existing.length} files`;
+    if (!await ask(`Replace ${what}?`, 'Replace')) return;
+  }
+  await App.Upload(paths);
+}
+
 async function start() {
   try {
     const screen = await App.Screen();
@@ -218,7 +228,7 @@ async function clip(button, action, done) {
 $('send-clip').onclick = (e) => clip(e.currentTarget, App.SendClipboard, 'Sent');
 $('get-clip').onclick = (e) => clip(e.currentTarget, App.GetClipboard, 'Copied');
 $('search').oninput = render;
-$('add').onclick = (e) => run(e.currentTarget, App.AddFiles);
+$('add').onclick = (e) => run(e.currentTarget, async () => send(await App.ChooseFiles()));
 
 $('open-settings').onclick = (e) => run(e.currentTarget, async () => {
   $('bucket-name').textContent = await App.Bucket();
@@ -260,6 +270,7 @@ Events.On('transfers', (e) => {
   render();
 });
 Events.On('files', refresh);
+Events.On('dropped', (e) => run($('add'), () => send(e.data)));
 Events.On('error', (e) => showError(e.data));
 
 window.addEventListener('focus', refresh);

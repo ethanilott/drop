@@ -78,7 +78,7 @@ func (a *App) openWindow() {
 		EnableFileDrop:   true,
 	})
 	w.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
-		a.upload(e.Context().DroppedFiles())
+		a.app.Event.Emit("dropped", e.Context().DroppedFiles())
 	})
 }
 
@@ -229,21 +229,37 @@ func (a *App) Files() ([]store.File, error) {
 	return files, short(err)
 }
 
-// AddFiles asks for files and uploads them.
-func (a *App) AddFiles() error {
+func (a *App) ChooseFiles() ([]string, error) {
 	dialog := a.app.Dialog.OpenFile().CanChooseFiles(true)
 	if w, ok := a.app.Window.GetByName("main"); ok {
 		dialog.AttachToWindow(w)
 	}
-	paths, err := dialog.PromptForMultipleSelection()
-	if err != nil {
-		return err
-	}
-	a.upload(paths)
-	return nil
+	return dialog.PromptForMultipleSelection()
 }
 
-func (a *App) upload(paths []string) {
+// Existing returns the names of paths that would replace another file.
+func (a *App) Existing(paths []string) ([]string, error) {
+	files, err := a.Files()
+	if err != nil {
+		return nil, err
+	}
+	taken := map[string]bool{}
+	for _, f := range files {
+		taken[f.Name] = true
+	}
+	names := []string{}
+	for _, path := range paths {
+		name := filepath.Base(path)
+		if taken[name] {
+			names = append(names, name)
+		}
+		taken[name] = true
+	}
+	return names, nil
+}
+
+// Upload sends files in the background, so it carries on if the window closes.
+func (a *App) Upload(paths []string) {
 	a.work.Go(func() {
 		s, err := a.connect()
 		if err != nil {
